@@ -18,17 +18,27 @@ Status: development started; no production deployment or external credentials co
 ## V0.3 — Team workspace
 - Separate Supabase project, invite-only Auth, private Storage and RLS.
 - Tables: workspaces, memberships, datasets, source_files, processing_jobs, records, reviews, prompt_versions, releases, release_records, integration_runs, audit_events.
-- Roles: owner (publish), reviewer (independent approval), contributor (drafts).
+- Roles: owner (publish), reviewer (independent approval), contributor (drafts), AI engineer (consume approved releases and register experiments).
 - Immutable approved releases, provenance, dataset and prompt versions.
 - Web UI: upload, processing status, edit, review, quality report, export.
 - Do not store live student data or credentials in this public repository.
 
-## V0.4 — Kaggle / Colab
+## V0.4 — Portable training integrations (Kaggle / Colab / local)
 - Publish explicitly approved releases as PRIVATE Kaggle datasets using official API.
 - Notebook pins exact dataset version, validates manifest hashes.
 - Separate dataset publish from GPU training. No auto-training on every upload.
 - Colab uses same artifact or short-lived signed download URL.
+- Local Python/Jupyter: authenticated export/download of the same immutable release and manifest.
+- Define a provider-independent integration adapter contract: publish, verify remote version, fetch metadata and report status. Training is a separate optional capability.
 - Credentials server-side / notebook secret store. Never commit them.
+
+## Future adapters — Azure ML / Hugging Face / LM Studio / SageMaker
+- Azure Machine Learning Studio: register versioned private data assets and consume them in training jobs; requires workspace and credentials.
+- Hugging Face Hub: private dataset/model repositories with pinned revisions.
+- LM Studio: local inference and evaluation via API, not the primary fine-tuning engine. Optionally support it as a data-generation provider using reviewed outputs; local connectivity must be configured securely.
+- AWS SageMaker: future training adapter using authorized private storage.
+- Shared export formats: canonical JSONL, trainer-specific SFT/DPO/CPT/GRPO JSONL, CSV/Parquet when appropriate, ZIP and manifest. No provider-specific changes to canonical data.
+- Do not require a Kaggle account for the core application. Publish to each destination only after explicit approval. Record provider, external ID/version, checksum, status and actor.
 
 ## V0.5 — Experiments and model registry
 - Bilge and Qwen runs have independent IDs and checkpoint chains.
@@ -39,4 +49,4 @@ Status: development started; no production deployment or external credentials co
 ## Release gate
 Source rights + schema + duplicates + split isolation + independent academic review + PII checks + version manifest. Structural checks alone do not guarantee academic correctness. No unapproved release goes to training.
 
-References: https://github.com/Kaggle/kagglehub ; https://www.kaggle.com/docs/api ; https://supabase.com/docs
+References: https://github.com/Kaggle/kagglehub ; https://www.kaggle.com/docs/api ; https://supabase.com/docs ; https://learn.microsoft.com/en-us/azure/machine-learning/how-to-create-data-assets ; https://lmstudio.ai/docs/developer/rest
