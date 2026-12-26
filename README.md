@@ -8,7 +8,11 @@ Yeni indirmede SQLite varsayılandır. Supabase Auth, özel Storage ve ortak eki
 
 ## Ekip yayını
 
-[Dataset Studio](https://dataset-studio.turkishtechcommunity.com/) arayüzü Cloudflare üzerinden açılır. [Python uygulaması](https://dataset-studio-ttc.onrender.com/) arayüzü ve API'yi birlikte sunar. İlk istekte ücretsiz sunucunun açılması zaman alabilir.
+[Dataset Studio](https://dataset-studio.turkishtechcommunity.com/) arayüzü Cloudflare üzerinden açılır. Render Python API arka ucudur; kullanıcıların yayın adresi Cloudflare özel alan adıdır. Render'ın doğrudan URL'si kullanıcı arayüzünün yayın hedefi değildir. İlk istekte ücretsiz sunucunun açılması zaman alabilir.
+
+**Workers Builds ayarları:** Worker `dataset-studio`, repo `codelovingcat/dataset-studio`, üretim dalı `main`, Root directory depo kökü (boş veya panelde kök için `/`), Build command boş, Deploy command `npx wrangler deploy --config wrangler.jsonc`. Render deploy hook'u Cloudflare deploy komutu değildir. `wrangler.jsonc` kökteki tek kaynak konfigürasyonudur. Özel alan adını veya DNS'i bu sorunu çözmek için değiştirme.
+
+Yayın sonrası aynı commit'i checkout edip `node scripts/verify-cloudflare.mjs` çalıştır. Özel alan adındaki HTML/JS/CSS içerik özetlerini ve anonim JSON oturum API'sini kontrol eder; eski yayın, yönlendirme ve ağ hatalarında başarısız çıkar. HTML/JS/CSS üzerinde Cloudflare dönüşümü açıksa özet farklılığı ayrıca incelenmelidir. Test: `node --test tests/verify_cloudflare.mjs`. Canlı giriş sonrası Promptlar menüsü ayrı kullanıcı kontrolüdür.
 
 - Cloudflare Pages için yayın klasörü `web`. Derleme gerekmiyor. `_worker.js` yalnızca belirlenmiş ekip alanındaki `/api/` isteklerini Python sunucusuna iletir. Önizleme alanlarında ekip erişimi kapalıdır.
 - Workers kullanıyorsan giriş dosyası `web/_worker.js`, statik dosya dizini `web`, statik dosya bağlantısı `ASSETS` olmalı. Oturum API’si HTML veya 404 döndürürse uygulama mevcut alan adında bağlantı hatası gösterir; kullanıcı arka uç adresine yönlendirilmez.

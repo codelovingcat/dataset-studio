@@ -1,4 +1,55 @@
 'use strict';
+let topicImportPayload = null;
+function topicBatchDialog() {
+  topicImportPayload = null;
+  dialog('Toplu konu sınıflandırma', `<form id="topicExport">
+    <p>Eksik ders/konu içeren izinli taslakları, izin verilen konu kimlikleri ve sürümlü talimatla JSON olarak indir. Kendi yerel modelini veya tercih ettiğin AI aracını kullanabilirsin; uygulama hiçbir servise otomatik veri göndermez.</p>
+    ${check('confirm','Kullanım ve dışarı aktarma iznini doğruladım; kişisel veri paylaşmayacağım.')}
+    ${actionbar(submit('Sınıflandırma dosyasını indir','download'))}</form>
+    <div class="rule"></div><form id="topicImport">
+    <p>AI sonucunu JSON dosyası olarak seç veya aşağıya yapıştır. Kaydetmeden önce tüm eşleşmeleri kontrol et.</p>
+    <label class="file">Öneri dosyası<input name="file" type="file" accept=".json,application/json"></label>
+    ${field('Öneri JSON','payload','','rows="7"',true)}
+    ${actionbar(submit('Önerileri doğrula','check'))}</form>`, true);
+}
+async function exportTopicBatch(form) {
+  if (!form.elements.confirm.checked) throw Error('Dışarı aktarma iznini doğrula.');
+  const result = await api(setUrl('topic-batch'), {revision: active.revision, confirm: true});
+  if (!result.records.length) throw Error('Sınıflandırılabilecek izinli eksik kayıt yok.');
+  const url = URL.createObjectURL(new Blob([JSON.stringify(result,null,2)], {type:'application/json'}));
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = 'topic-batch-' + active.id.slice(0,8) + '.json';
+  a.click();
+  setTimeout(()=>URL.revokeObjectURL(url),1000);
+  notice(result.records.length+' kayıt hazırlandı; '+result.skipped+' kayıt atlandı.');
+}
+async function previewTopicBatch(form) {
+  const file = form.elements.file.files[0];
+  const pasted = form.elements.payload.value.trim();
+  if (file && pasted) throw Error('Tek bir dosya veya metin seç.');
+  if (file && file.size > 1000000 || pasted.length > 1000000) throw Error('Öneri JSON dosyası çok büyük.');
+  let payload;
+  try { payload=JSON.parse(file ? await file.text() : pasted); }
+  catch { throw Error('Geçerli JSON seç veya yapıştır.'); }
+  const result = await api(setUrl('topic-batch/preview'), payload);
+  topicImportPayload = payload;
+  dialog('Konu önerilerini incele', `<form id="topicApply"><p>${result.changes.length} uygulanabilir öneri. Seçmediğin kayıtlar değişmez; akademik onay verilmez.</p>
+    <div class="candidates">${result.changes.map((r,i)=>check('topic_'+i,'#'+r.number+' · '+r.question+' → '+[r.subject,r.topic].filter(Boolean).join(' / '))).join('')}</div>
+    ${check('all','Tüm önerileri kontrol ettim; hepsini seç')}${actionbar(submit('Seçilen önerileri uygula','check'))}</form>`,true);
+  const f = $('#topicApply');
+  f.topicChanges = result.changes;
+  f.elements.all.onchange = () => { result.changes.forEach((_,i)=>f.elements['topic_'+i].checked = f.elements.all.checked); };
+}
+async function applyTopicBatch(form) {
+  if (!topicImportPayload) throw Error('Öneri önizlemesi gerekli.');
+  const selected = new Set(form.topicChanges.filter((_,i)=>form.elements['topic_'+i].checked).map(r=>r.id));
+  if (!selected.size) throw Error('En az bir öneri seç.');
+  const result = await api(setUrl('topic-batch/apply'), {...topicImportPayload, suggestions:topicImportPayload.suggestions.filter(s=>selected.has(s.id)), confirm:true});
+  topicImportPayload=null;
+  return refresh(result.changed+' kayda konu önerisi uygulandı.');
+}
+
 let batch = [],
   patches = [];
 function missingFields(row) {
