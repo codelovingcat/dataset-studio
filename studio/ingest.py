@@ -413,7 +413,7 @@ QUESTION_HEADER = re.compile(
     r"(?im)^[ \t]*(?:(?:TYT|AYT|LGS|DGS|KPSS)[ \t]+(?:Matematik|Türkçe|Fizik|Kimya|Biyoloji)[ \t]*"
     r"|(?:Çözümlü[ \t]+)?Çalışma[ \t]+k[âa]ğıdı[^\r\n?]*"
     r"|Kaynak(?:[ \t]+referansı)?[ \t]*:[^\r\n?]*"
-    r"|Sayfa[ \t]+\d+(?:[ \t]*/[ \t]*\d+)?)[ \t]*$"
+    r"|Sayfa[ \t]+\d+(?:[ \t]*/[ \t]*\d+)?)[ \t]*\r?$"
 )
 
 
