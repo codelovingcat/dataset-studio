@@ -99,7 +99,10 @@ def clean(v, field=None):
     value = str(v)
     if "\x00" in value:
         raise ValueError("Metin geçersiz bir NUL karakteri içeriyor.")
-    return norm(value) if field in COMMON else value
+    if field in COMMON:
+        return norm(value)
+    # A blank cell has no content and should not mask a populated alias/default.
+    return value if value.strip() else ""
 
 
 def record(row, kind, defaults, locator, raw, trigger=""):
@@ -128,6 +131,8 @@ def record(row, kind, defaults, locator, raw, trigger=""):
     split = key(fields.get("split", ""))
     return dict(
         id=uuid.uuid4().hex,
+        # Preserve canonical lineage separately from the editable external source ID.
+        lineage_id=fields.get("id") if re.fullmatch("[0-9a-f]{32}", fields.get("id", "")) else None,
         data=data,
         location=locator,
         raw=raw,

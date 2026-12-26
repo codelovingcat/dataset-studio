@@ -75,16 +75,18 @@ def math_mismatch(data):
         return True
 
 
-def lock_keys(kind, rid, data):
+def lock_keys(kind, rid, data, lineage_id=None):
     """Keep the old family/content/source keys alongside an immutable Studio ID."""
     text = canonical(data[SPEC[kind][0]] + " " + data.get("input", ""))
     content = "c:" + digest(text)
     family = "f:" + digest(canonical(data["family"])) if data["family"] else content
     keys = [family, content, "row:" + rid]
+    if lineage_id:
+        keys.append("row:" + lineage_id)
     if source := data.get("source_id"):
         keys.append("id:" + digest(source))
-        # A canonical export without an external source ID reimports with its Studio ID.
-        if re.fullmatch("[0-9a-f]{32}", source):
+        # Older canonical imports may only have the Studio ID in source_id.
+        if not lineage_id and re.fullmatch("[0-9a-f]{32}", source):
             keys.append("row:" + source)
     return keys
 
@@ -126,11 +128,12 @@ def inspect(dataset):
         if kind == "question":
             if math_mismatch(d):
                 err.append("İşlem sonucu uyuşmuyor")
-            if d["options"] and re.fullmatch("[A-E]", d["correct_answer"]):
-                if not re.search(r"(?<!\w)" + d["correct_answer"] + r"\s*[\).:-]", d["options"]):
+            answer = d["correct_answer"].strip()
+            if re.fullmatch("[A-E]", answer):
+                if not d["options"].strip():
+                    err.append("Şık harfi var, seçenekler eksik")
+                elif not re.search(r"(?<!\w)" + answer + r"\s*[\).:-]", d["options"]):
                     err.append("Cevap seçeneklerde bulunamadı")
-            if not d["options"] and re.fullmatch("[A-E]", d["correct_answer"]):
-                err.append("Şık harfi var, seçenekler eksik")
         if kind == "preference" and canonical(d["chosen"]) == canonical(d["rejected"]):
             err.append("İki yanıt aynı")
         if kind == "curriculum" and not d["outcome_code"]:
@@ -138,7 +141,7 @@ def inspect(dataset):
         if r["split_hint"] and r["split_hint"] not in SPLITS:
             err.append("Geçersiz veri bölümü")
         text = canonical(d[SPEC[kind][0]] + " " + d.get("input", ""))
-        r["keys"] = lock_keys(kind, r["id"], d)
+        r["keys"] = lock_keys(kind, r["id"], d, r.get("lineage_id"))
         family, identity = r["keys"][:2]
         exact[identity].append(r)
         if d["source_id"]:

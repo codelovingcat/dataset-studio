@@ -650,7 +650,7 @@ def create_app(root=None):
             # Legacy snapshots have no row key. Preserve an unambiguous match before
             # editing even a rejected row. The owner verifies history at publication.
             if d["locks"] and not d.get("lock_version"):
-                keys = lock_keys(d["kind"], rid, r["data"])
+                keys = lock_keys(d["kind"], rid, r["data"], r.get("lineage_id"))
                 matches = {d["locks"][k] for k in keys if k in d["locks"]}
                 if len(matches) == 1:
                     d["locks"].setdefault("row:" + rid, matches.pop())

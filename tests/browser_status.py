@@ -24,6 +24,8 @@ def exercise(page):
         properties = {p["name"]: p["value"]["value"] for p in regions[0]["properties"]}
         assert properties["live"] == ("polite" if role == "status" else "assertive")
         assert properties["atomic"]
+        if role == "status":
+            assert regions[0]["name"]["value"] in {"İşlem durumu", "Pencere işlem durumu"}
         if message:
             assert any(
                 message in n["name"]["value"]
@@ -35,7 +37,14 @@ def exercise(page):
     page.locator("#auth [name=login]").fill("owner")
     page.locator("#auth [name=password]").fill("LocalFixture123")
     assert_live("status", "")
+    pending = []
+    page.route("**/api/auth/join", lambda route: pending.append(route))
     page.locator("#auth [type=submit]").click()
+    expect(page.locator("#notice")).to_have_text("İşleniyor…")
+    assert_live("status", "İşleniyor…")
+    pending.pop().continue_()
+    expect(page.locator("#notice")).to_have_text("İşlem tamamlandı.")
+    assert_live("status", "İşlem tamamlandı.")
     page.locator("[data-act=upload]").first.click()
     page.locator("#upload [type=submit]").click()
     expect(page.locator("dialog [role=alert]")).not_to_be_empty()
@@ -48,7 +57,6 @@ def exercise(page):
             "buffer": json.dumps({"soru": "Ne yazar?", "cevap": "a  b", "çözüm": code}).encode(),
         }
     )
-    pending = []
     page.route(
         "**/api/datasets",
         lambda route: pending.append(route) if route.request.method == "POST" else route.continue_(),

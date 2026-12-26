@@ -76,6 +76,38 @@ class OfficeTests(unittest.TestCase):
 
 
 class ParserTests(unittest.TestCase):
+    def test_blank_cells_allow_aliases_defaults_and_raw_text(self):
+        fields = {
+            "subject": "  ",
+            "ders": "Matematik",
+            "topic": "\t",
+            "question_text": "\r\n",
+            "soru": "  2 +  3?",
+        }
+        row = ingest.record(fields, "question", {"topic": "Sayılar"}, "row", "")
+        self.assertEqual(row["data"]["subject"], "Matematik")
+        self.assertEqual(row["data"]["topic"], "Sayılar")
+        self.assertEqual(row["data"]["question_text"], "  2 +  3?")
+        fallback = ingest.record({"text": " "}, "text", {}, "line", "    code", "Metin")
+        self.assertEqual(fallback["data"]["text"], "    code")
+
+    def test_option_validation_checks_trimmed_copy_only(self):
+        raw = "  A\n"
+        fields = {"soru": "Seçiniz", "cevap": raw, "çözüm": "Örnek", "options": "B) bir C) iki"}
+        defaults = {"subject": "Ders", "topic": "Konu", "source_ref": "demo"}
+        row = ingest.record(fields, "question", defaults, "x", "")
+        row["rights"] = True
+        dataset = {"rows": [row], "kind": "question"}
+        quality.inspect(dataset)
+        self.assertIn("Cevap seçeneklerde bulunamadı", row["errors"])
+        row["data"]["options"] = " "
+        quality.inspect(dataset)
+        self.assertIn("Şık harfi var, seçenekler eksik", row["errors"])
+        row["data"]["options"] = "A) bir B) iki"
+        quality.inspect(dataset)
+        self.assertEqual(row["errors"], [])
+        self.assertEqual(package.training(row, "question", "grpo")["answer"], raw)
+
     def test_large_whitespace_is_bounded(self):
         # Isolate the timing guard so a regex regression cannot hang the suite.
         code = """
@@ -151,7 +183,7 @@ class LockTests(unittest.TestCase):
     def row(self, text, **kwargs):
         raw = json.dumps(dict(text=text, **kwargs)).encode()
         row = ingest.parse(
-            "x.json", raw, "text", dict(subject="Ders", topic="Konu", source_ref="demo")
+            "x.json", raw, "text", {"subject": "Ders", "topic": "Konu", "source_ref": "demo"}
         )[0]
         row.update(rights=True, source_sha="test", state="approved", reviewer="other")
         return row
@@ -161,7 +193,7 @@ class LockTests(unittest.TestCase):
             "Bir tren aynı hızla saatte otuz kilometre ilerlerse iki saat sonunda kaç kilometre gider?"
         )
         old = self.row(text, family="tren", source_id="q1", split="test")
-        d = dict(kind="text", rows=[old], locks={})
+        d = {"kind": "text", "rows": [old], "locks": {}}
         quality.inspect(d)
         quality.bind_split(d["locks"], old["keys"], "test")
         old["state"] = "rejected"
@@ -181,12 +213,12 @@ class LockTests(unittest.TestCase):
 
     def test_legacy_cloud_recovery_and_conflict(self):
         r = self.row("İlk sürüm", split="train")
-        d = dict(id="x", kind="text", revision=1, rows=[r], locks={})
+        d = {"id": "x", "kind": "text", "revision": 1, "rows": [r], "locks": {}}
         quality.inspect(d)
         blob, _ = package.build(d, [r], 1)
         cloud = Mock()
         cloud.rpc.side_effect = lambda u, op, **kw: (
-            [dict(dataset_id="x", digest=sha(blob), id="abc")] if op == "releases" else {}
+            [{"dataset_id": "x", "digest": sha(blob), "id": "abc"}] if op == "releases" else {}
         )
         cloud.read.return_value = blob
         r["data"]["text"] = "Daha önce düzenlenmiş kayıt"
@@ -200,3 +232,27 @@ class LockTests(unittest.TestCase):
         cloud.read.return_value = b"broken"
         with self.assertRaises(api.HTTPException):
             api.restore_history(None, cloud, "owner", d, 1)
+
+    def test_canonical_lineage_survives_changed_source_and_draft_edit(self):
+        a = self.row("Bir metin", source_id="a", split="train")
+        b = self.row("Diğer metin", source_id="b", split="test")
+        d = {"id": "x", "kind": "text", "revision": 1, "rows": [a, b], "locks": {}}
+        quality.inspect(d)
+        for r in d["rows"]:
+            quality.bind_split(d["locks"], r["keys"], r["split"])
+        blob, _ = package.build(d, d["rows"], 1)
+        with zipfile.ZipFile(io.BytesIO(blob)) as z:
+            item = json.loads(z.read("canonical/test.jsonl"))
+        item.update(text="Yeni sürüm", source_id="yeni-kod")
+        imported = ingest.parse("canonical.jsonl", json.dumps(item).encode(), "text", {})[0]
+        imported["rights"] = True
+        imported["data"].update(source_id="", text="İkinci düzenleme")
+        b["state"] = "rejected"
+        d["rows"].append(imported)
+        quality.inspect(d)
+        self.assertEqual(imported["split"], "test")
+        imported["data"]["source_id"] = "a"
+        a["state"] = "rejected"
+        quality.inspect(d)
+        self.assertFalse(imported["split"])
+        self.assertTrue(any("sızıntı" in e for e in imported["errors"]))

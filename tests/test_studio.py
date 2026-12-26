@@ -180,24 +180,28 @@ class WorkspaceTests(unittest.TestCase):
         src = b"soru,cevap,cozum,split\nBir?,A1,Bir,test\nIki?,A2,Iki,train\n"
         created = self.owner.post(
             "/api/datasets",
-            data=dict(subject="Ders", topic="Konu", rights=True),
-            files=dict(file=("q.csv", src)),
+            data={"subject": "Ders", "topic": "Konu", "rights": True},
+            files={"file": ("q.csv", src)},
         )
         path = "/api/datasets/" + created.json()["id"]
         first, second = self.owner.get(path).json()["rows"]
 
         def approve(rev, *ids):
             return reviewer.post(
-                path + "/review", json=dict(ids=ids, revision=rev, decision="approved", checked=True)
+                path + "/review",
+                json={"ids": ids, "revision": rev, "decision": "approved", "checked": True},
             )
 
         def release(rev):
-            return self.owner.post(path + "/release", json=dict(revision=rev))
+            return self.owner.post(path + "/release", json={"revision": rev})
 
         def edit(rev, text, split):
-            payload = dict(
-                revision=rev, data=dict(first["data"], question_text=text), rights=True, split=split
-            )
+            payload = {
+                "revision": rev,
+                "data": dict(first["data"], question_text=text),
+                "rights": True,
+                "split": split,
+            }
             result = self.owner.post(path + "/edit/" + first["id"], json=payload)
             self.assertTrue(result.is_success, result.text)
             return self.owner.get(path).json()["rows"][0]
@@ -230,14 +234,14 @@ class WorkspaceTests(unittest.TestCase):
         source = json.dumps({"question_text": code, "correct_answer": "a  b"})
         created = self.owner.post(
             "/api/datasets",
-            data=dict(subject="Kod", topic="Python", rights=True),
-            files=dict(file=("x.jsonl", source.encode())),
+            data={"subject": "Kod", "topic": "Python", "rights": True},
+            files={"file": ("x.jsonl", source.encode())},
         )
         path = "/api/datasets/" + created.json()["id"]
         row = self.owner.get(path).json()["rows"][0]
         self.assertEqual(row["data"]["question_text"], code)
         changed = "    # çıktı\n" + code
-        edit = dict(revision=1, rights=True, data=dict(row["data"], question_text=changed))
+        edit = {"revision": 1, "rights": True, "data": dict(row["data"], question_text=changed)}
         self.assertTrue(self.owner.post(path + "/edit/" + row["id"], json=edit).is_success)
         with patch.dict(os.environ, STUDIO_AI_URL="http://localhost:1234/v1", STUDIO_AI_MODEL="mock"):
             ai = TestClient(
@@ -245,19 +249,20 @@ class WorkspaceTests(unittest.TestCase):
             )
             with patch("studio.assistance.httpx.Client") as http:
                 post = http.return_value.__enter__.return_value.post
-                response = dict(choices=[dict(message=dict(content=json.dumps({"solution": code})))])
+                response = {"choices": [{"message": {"content": json.dumps({"solution": code})}}]}
                 post.return_value.json.return_value = response
                 suggested = ai.post(path + "/suggest/" + row["id"], json={"revision": 2}).json()[
                     "values"
                 ]
             self.assertEqual(suggested["solution"], code)
-            filled = ai.post(path + "/fill", json=dict(revision=2, changes={row["id"]: suggested}))
+            filled = ai.post(path + "/fill", json={"revision": 2, "changes": {row["id"]: suggested}})
             self.assertTrue(filled.is_success, filled.text)
         stored = self.owner.get(path).json()["rows"][0]["data"]
         self.assertEqual(stored["question_text"], changed)
         self.assertEqual(stored["solution"], code)
         reviewed = reviewer.post(
-            path + "/review", json=dict(ids=[row["id"]], revision=3, decision="approved", checked=True)
+            path + "/review",
+            json={"ids": [row["id"]], "revision": 3, "decision": "approved", "checked": True},
         )
         self.assertTrue(reviewed.is_success, reviewed.text)
         rid = self.owner.post(path + "/release", json={"revision": 4}).json()["id"]
@@ -266,7 +271,7 @@ class WorkspaceTests(unittest.TestCase):
         ) as archive:
             self.assertEqual(json.loads(archive.read("canonical/train.jsonl"))["solution"], code)
             sft = json.loads(archive.read("sft/train.jsonl"))
-            self.assertEqual(sft, dict(prompt=changed, completion=code + "\nSonuç: a  b"))
+            self.assertEqual(sft, {"prompt": changed, "completion": code + "\nSonuç: a  b"})
 
     def test_scan_needs_original_confirmation(self):
         from subprocess import CompletedProcess

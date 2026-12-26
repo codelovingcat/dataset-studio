@@ -107,7 +107,7 @@ function notice(text, err = false) {
 }
 function dialog(title, html, wide = false) {
   modal.className = wide ? 'wide' : '';
-  modal.innerHTML = `<div class="dlghead"><h2 id="modalTitle">${esc(title)}</h2>${btn('close', '', 'x', 'iconbtn', 'aria-label="Kapat"')}</div><div class="dialogBody">${html}<div class="errorline" role="alert"></div><div class="dialogStatus" role="status" aria-live="polite" aria-atomic="true"></div></div>`;
+  modal.innerHTML = `<div class="dlghead"><h2 id="modalTitle">${esc(title)}</h2>${btn('close', '', 'x', 'iconbtn', 'aria-label="Kapat"')}</div><div class="dialogBody">${html}<div class="errorline" role="alert"></div><div class="dialogStatus" role="status" aria-label="Pencere işlem durumu" aria-live="polite" aria-atomic="true"></div></div>`;
   if (!modal.open) modal.showModal();
   modal.scrollTop = 0;
 }
