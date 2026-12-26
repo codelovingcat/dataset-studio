@@ -258,7 +258,7 @@ function home() {
         ? 'Düzeltme ve akademik onay bekleyen kayıtları incele.'
         : 'Kaynaklarını düzenle, kontrol et ve eğitim paketine dönüştür.',
       write && !rev
-        ? btn('demo', 'Örnekle dene', 'flask') + btn('upload', 'Yeni veri seti', 'plus', 'primary')
+        ? btn('guide', 'Şablonlar ve promptlar', 'book') + btn('demo', 'Örnekle dene', 'flask') + btn('upload', 'Yeni veri seti', 'plus', 'primary')
         : '',
     ) +
     (!rev && write
@@ -281,7 +281,7 @@ function home() {
     (list.length
       ? `<div class="section"><h2>${rev ? 'İnceleme kuyruğu' : 'Tüm veri setleri'} <em>${list.length}</em></h2><label class="search">${icon('search', 17)}<input id="query" type="search" aria-label="Veri seti ara" placeholder="Veri seti ara"></label></div><div id="collection"></div>`
       : !rev && write
-        ? `<div class="section"><h2>Başlangıç şablonları</h2><small>CSV</small></div>
+        ? `<div class="section"><h2>Başlangıç şablonları</h2><small>CSV · JSONL ve hazır promptlar için Kılavuz</small></div>
       <div class="templates">${Object.entries(cfg.kinds)
         .map(
           ([k, t]) =>
