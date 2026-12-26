@@ -20,7 +20,7 @@ def workbook(headers, records=(), *, title="Veri"):
             cell = sheet.cell(row_index, col_index)
             value = "" if value is None else str(value)
             if len(value) > 32767 or re.search(r"[\x00-\x08\x0b-\x0c\x0e-\x1f]", value):
-                raise ValueError("Excel hücresine sığmayan veya geçersiz karakter içeren veri var; CSV/JSONL kullanın.")
+                raise ValueError(f"Excel satır {row_index}, sütun {headers[col_index - 1]}: hücreye sığmayan veya geçersiz karakter içeriyor. Bu alanı düzeltin veya CSV/JSONL kullanın.")
             cell.value = value
             # openpyxl normally treats strings starting with '=' as formulas.
             # Force the actual XLSX type instead of altering source text.
