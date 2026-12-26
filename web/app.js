@@ -436,7 +436,7 @@ function drawRows() {
             r.number,
             `<button class="textbtn" data-act="open" data-id="${r.id}"><b>${esc(r.data[firstField[active.kind]] || 'Boş kayıt')}</b></button>
     <small class="clamp ${r.errors.length ? 'danger' : ''}">${esc(r.errors[0] || r.warnings[0] || r.note || r.location)}</small>`,
-            `${esc(r.data.subject || '—')}<small>${esc(r.data.topic || '—')}</small>${r.inferred_fields?.length ? badge('Otomatik öneri', 'purple') : ''}`,
+            `${esc(r.data.subject || '—')}<small>${esc(r.data.topic || '—')}</small>${active.kind === 'question' ? `<small>Hedef: ${esc(r.data.grade ? r.data.grade + '. sınıf' : 'Belirtilmedi')}${r.data.program ? ' · ' + esc(r.data.program) : ''}</small>${(r.curriculum_alignment || []).map(a=>`<small>Müfredat önerisi: ${esc(a.grade)}. sınıf</small>`).join('')}` : ''}${r.inferred_fields?.length ? badge('Otomatik öneri', 'purple') : ''}`,
             sections[r.split] || '—',
             status,
             btn('open', '', 'next', 'iconbtn', 'aria-label="Kaydı aç" data-id="' + r.id + '"'),
