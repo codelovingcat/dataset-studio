@@ -1,5 +1,6 @@
 """Excel exports use literal text cells, never formulas or numeric coercion."""
 import io
+import re
 
 from openpyxl import Workbook
 from openpyxl.styles import Font
@@ -17,7 +18,10 @@ def workbook(headers, records=(), *, title="Veri"):
     for row_index, values in enumerate((headers, *records), 1):
         for col_index, value in enumerate(values, 1):
             cell = sheet.cell(row_index, col_index)
-            cell.value = "" if value is None else str(value)
+            value = "" if value is None else str(value)
+            if len(value) > 32767 or re.search(r"[\x00-\x08\x0b-\x0c\x0e-\x1f]", value):
+                raise ValueError("Excel hücresine sığmayan veya geçersiz karakter içeren veri var; CSV/JSONL kullanın.")
+            cell.value = value
             # openpyxl normally treats strings starting with '=' as formulas.
             # Force the actual XLSX type instead of altering source text.
             cell.data_type = "s"
