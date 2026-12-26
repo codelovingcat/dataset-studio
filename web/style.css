@@ -1088,3 +1088,11 @@ dialog.wide {
 #acceptBatch .check {
   margin-top: 12px;
 }
+
+/* Shared template and prompt instructions */
+.preparationHelp { margin: 12px 0; }
+.prepareSteps { padding-inline-start: 22px; line-height: 1.65; }
+.preparationTools .actions { flex-wrap: wrap; margin: 8px 0; }
+.preparedPrompt { margin-top: 12px; }
+.preparedPrompt textarea { width: 100%; min-height: 160px; resize: vertical; }
+.preparedPrompt[hidden] { display: none; }
