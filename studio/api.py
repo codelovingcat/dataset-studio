@@ -61,11 +61,14 @@ def get_dataset(db, did, revision=None):
 
 def serialized(d):
     d["summary"] = overview(inspect(d))
+    if d.get("archived"):
+        d["summary"]["archived"] = True
     rows = [
         {k: v for k, v in r.items() if k not in {"errors", "warnings", "number", "keys", "split"}}
         for r in d["rows"]
     ]
-    body = dump({"rows": rows, "locks": d["locks"], "lock_version": d.get("lock_version", 0)})
+    body = dump({"rows": rows, "locks": d["locks"], "lock_version": d.get("lock_version", 0),
+                 "archived": bool(d.get("archived"))})
     require(len(body) < 32_000_000, "Veri seti çok büyük. Yeni bir set oluşturun.")
     return body
 
@@ -141,6 +144,13 @@ class ApplySuggestions(Version):
     changes: dict[str, dict[str, str]] = Field(min_length=1, max_length=10)
 
 
+class DraftUpdate(Version):
+    source_id: str = Field("", max_length=100)
+    confirm: bool = False
+    source_type: str = Field("unknown", max_length=30)
+    permission_basis: str = Field("", max_length=500)
+
+
 class Decision(Version):
     decision: str
     ids: list[str] = Field(min_length=1, max_length=3000)
@@ -181,7 +191,9 @@ def create_app(root=None):
         return nullcontext() if cloud else store.open(write)
 
     def read_set(db, user, did, revision=None):
-        return cloud.load(user, did, revision) if cloud else get_dataset(db, did, revision)
+        d = cloud.load(user, did, revision) if cloud else get_dataset(db, did, revision)
+        require(not d.get("archived"), "Bu taslak arşivlendi.", 404)
+        return d
 
     web = ROOT / "web"
     origin = os.getenv("STUDIO_ORIGIN", "").rstrip("/")
@@ -415,17 +427,31 @@ def create_app(root=None):
             return db.all("""SELECT a.*,m.name,d.title FROM audit_events a JOIN members m ON m.id=a.member_id
                              LEFT JOIN datasets d ON d.id=a.dataset_id ORDER BY a.happened DESC LIMIT 300""")
 
+    def upgrade_summary(summary):
+        # Old summaries already contain disjoint rejected, erroneous and
+        # approved-without-errors counts. Derive ready pending without reading
+        # any processed snapshot or writing a new dataset revision.
+        if "pending_total" not in summary:
+            summary["pending_total"] = summary["pending"]
+            summary["pending"] = max(0, summary["total"] - summary["rejected"]
+                                     - summary["issues"] - summary["approved"])
+        return summary
+
     @app.get("/api/datasets")
-    def datasets(user=allow(READER)):
+    def datasets(archived: bool = False, user=allow(READER)):
+        require(not archived or user["role"] == "owner", "Arşiv yöneticiye özeldir.", 403)
         if cloud:
-            return cloud.rpc(user, "datasets")
+            data = [d for d in cloud.rpc(user, "datasets") if bool(d["summary"].get("archived")) == archived]
+            for d in data:
+                d["summary"] = upgrade_summary(d["summary"])
+            return data
         with store.open() as db:
             data = db.all("""SELECT d.id,d.title,d.kind,d.revision,d.updated_at,d.summary,m.name,
                          (SELECT count(*) FROM releases WHERE dataset_id=d.id) AS versions
                          FROM datasets d JOIN members m ON m.id=d.author ORDER BY d.updated_at DESC""")
             for d in data:
-                d["summary"] = json.loads(d["summary"])
-        return data
+                d["summary"] = upgrade_summary(json.loads(d["summary"]))
+        return [d for d in data if bool(d["summary"].get("archived")) == archived]
 
     @app.get("/api/template/{kind}")
     def template(kind: str, format: str = "csv", user=allow(READER)):
@@ -451,6 +477,9 @@ def create_app(root=None):
         source: str = Form("", max_length=500),
         subject: str = Form("", max_length=150),
         topic: str = Form("", max_length=250),
+        program: str = Form("", max_length=80),
+        source_type: str = Form("unknown", max_length=30),
+        permission_basis: str = Form("", max_length=500),
         grade: str = Form("", max_length=4),
         curriculum_version: str = Form("", max_length=80),
         did: str = Form(""),
@@ -473,6 +502,11 @@ def create_app(root=None):
                 Path(file.filename.replace("\\", "/")).name[:240],
                 file.file.read(ingest.LIMIT + 1),
             )
+        require(source_type in ("unknown", "original", "synthetic", "open", "licensed"), "Kaynak türü geçersiz.")
+        if demo:
+            source_type = "original"
+        if rights and source_type in ("open", "licensed"):
+            require(permission_basis.strip(), "Lisansı veya izin dayanağını belirtin.")
         ref = source.strip() or name
         rows = ingest.parse(
             name,
@@ -481,7 +515,8 @@ def create_app(root=None):
             dict(
                 source_ref=ref,
                 subject=subject,
-                topic=topic,
+                topic="" if ingest.key(topic) in ("karma", "otomatik") else topic,
+                program=program,
                 grade=grade,
                 curriculum_version=curriculum_version,
             ),
@@ -504,6 +539,8 @@ def create_app(root=None):
         for r in rows:
             r.update(
                 rights=rights,
+                source_type=source_type,
+                permission_basis=permission_basis.strip(),
                 source_sha=checksum,
                 source=sid,
                 editors=[user["id"]],
@@ -511,7 +548,7 @@ def create_app(root=None):
             )
         if cloud:
             if did:
-                d = cloud.load(user, did, revision)
+                d = read_set(None, user, did, revision)
                 require(kind == d["kind"], "Aynı türde dosya ekleyin.")
             else:
                 did = identifier()
@@ -539,7 +576,7 @@ def create_app(root=None):
             return {"id": did, "summary": d["summary"]}
         with store.open(True) as db:
             if did:
-                d = get_dataset(db, did, revision)
+                d = read_set(db, user, did, revision)
                 require(kind == d["kind"], "Aynı türde dosya ekleyin.")
                 require(
                     not db.one("SELECT id FROM sources WHERE dataset_id=? AND digest=?", did, checksum),
@@ -601,16 +638,117 @@ def create_app(root=None):
     @app.get("/api/datasets/{did}")
     def dataset(did: str, user=allow(READER)):
         if cloud:
-            d = cloud.load(user, did)
+            d = read_set(None, user, did)
             d.pop("locks")
             return d
         with store.open() as db:
-            d = get_dataset(db, did)
+            d = read_set(db, user, did)
             d.pop("locks")
             d["sources"] = db.all(
                 "SELECT id,name,digest,created_at FROM sources WHERE dataset_id=?", did
             )
             return d
+
+    @app.post("/api/datasets/{did}/archive")
+    def archive(did: str, body: DraftUpdate, user=allow(OWNER)):
+        require(body.confirm, "Taslağı kaldırmayı onaylayın.")
+        with unit(True) as db:
+            d = read_set(db, user, did, body.revision)
+            versions = d["versions"] if cloud else db.one(
+                "SELECT count(*) AS n FROM releases WHERE dataset_id=?", did
+            )["n"]
+            require(not versions and not any(r["state"] == "approved" for r in d["rows"]),
+                    "Onaylı kayıt veya yayımlanmış paket içeren set kaldırılamaz.", 409)
+            d["archived"] = True
+            if cloud:
+                cloud.save(user, d, "edit", "Taslak arşivlendi")
+            else:
+                save(db, d)
+                db.audit(user, "Taslak arşivlendi", "Ham kaynak ve geçmiş korundu", did)
+        return {"ok": True}
+
+    @app.post("/api/datasets/{did}/restore")
+    def restore(did: str, body: DraftUpdate, user=allow(OWNER)):
+        require(body.confirm, "Geri yüklemeyi onaylayın.")
+        with unit(True) as db:
+            d = cloud.load(user, did, body.revision) if cloud else get_dataset(db, did, body.revision)
+            require(d.get("archived"), "Bu set arşivde değil.", 409)
+            d["archived"] = False
+            if cloud:
+                cloud.save(user, d, "edit", "Taslak arşivden geri yüklendi")
+            else:
+                save(db, d)
+                db.audit(user, "Taslak geri yüklendi", "", did)
+        return {"ok": True}
+
+    @app.post("/api/datasets/{did}/self-check/{rid}")
+    def self_check(did: str, rid: str, body: DraftUpdate, user=allow(OWNER)):
+        require(body.confirm, "Öz kontrolü doğrulayın.")
+        with unit(True) as db:
+            d = read_set(db, user, did, body.revision)
+            r = locate(d, rid)
+            require(r["state"] == "pending" and not r["errors"] and user["id"] in r["editors"],
+                    "Yalnızca kendi hazırladığınız hatasız taslakta öz kontrol yapılabilir.", 409)
+            r["self_checked"] = user["id"]
+            if cloud:
+                cloud.save(user, d, "edit", "Yönetici öz kontrolü (bağımsız onay değil) · " + rid)
+            else:
+                save(db, d)
+                db.audit(user, "Yönetici öz kontrolü", rid, did)
+        return {"ok": True}
+
+    @app.post("/api/datasets/{did}/infer-topics")
+    def infer_topics(did: str, body: Version, user=allow(WRITER)):
+        with unit(True) as db:
+            d = read_set(db, user, did, body.revision)
+            require(d["kind"] == "question", "Otomatik konu önerisi soru setleri içindir.")
+            changed = 0
+            for r in d["rows"]:
+                if r["state"] != "pending":
+                    continue
+                patch = ingest.infer_question_metadata(r["data"])
+                if not patch:
+                    continue
+                r["data"].update(patch)
+                r.pop("self_checked", None)
+                r["inferred_fields"] = sorted(set(r.get("inferred_fields", ())) | set(patch))
+                if user["id"] not in r["editors"]:
+                    r["editors"].append(user["id"])
+                changed += 1
+            if changed:
+                if cloud:
+                    cloud.save(user, d, "edit", f"{changed} kayda yerel konu önerisi")
+                else:
+                    save(db, d)
+                    db.audit(user, "Konu önerileri tamamlandı", str(changed), did)
+            missing = sum(r["state"] == "pending" and not r["data"]["topic"].strip() for r in d["rows"])
+        return {"changed": changed, "missing": missing}
+
+    @app.post("/api/datasets/{did}/source-rights")
+    def source_rights(did: str, body: DraftUpdate, user=allow(WRITER)):
+        require(body.confirm, "Kaynağın kullanım hakkını doğrulayın.")
+        require(body.source_id and body.source_type in ("original", "synthetic", "open", "licensed"),
+                "Kaynak ve izin dayanağını seçin.")
+        if body.source_type in ("open", "licensed"):
+            require(body.permission_basis.strip(), "Lisansı veya izin dayanağını belirtin.")
+        with unit(True) as db:
+            d = read_set(db, user, did, body.revision)
+            rows = [r for r in d["rows"] if r["source"] == body.source_id
+                    and r["state"] == "pending" and not r["rights"]]
+            require(rows, "Bu kaynağa ait izin bekleyen taslak bulunamadı.", 409)
+            for r in rows:
+                r.pop("self_checked", None)
+                r.update(rights=True, source_type=body.source_type,
+                         permission_basis=body.permission_basis.strip())
+                if user["id"] not in r["editors"]:
+                    r["editors"].append(user["id"])
+            detail = f"{body.source_id} · {len(rows)} kayıt · {body.source_type}"
+            if cloud:
+                cloud.save(user, d, "edit", "Toplu kaynak izin beyanı · " + detail)
+            else:
+                save(db, d)
+                db.audit(user, "Toplu kaynak izin beyanı", detail, did)
+        return {"changed": len(rows)}
 
     @app.get("/api/source/{sid}")
     def original(sid: str, user=allow(READER)):
@@ -659,6 +797,8 @@ def create_app(root=None):
                 if len(matches) == 1:
                     d["locks"].setdefault("row:" + rid, matches.pop())
             data = {k: ingest.clean(v, k) for k, v in body.data.items()}
+            r.pop("self_checked", None)
+            r["inferred_fields"] = [k for k in r.get("inferred_fields", []) if data[k] == r["data"][k]]
             r.update(
                 data=data,
                 rights=body.rights,
@@ -713,6 +853,7 @@ def create_app(root=None):
                     r["data"][k] = ingest.clean(v, k)
                 if user["id"] not in r["editors"]:
                     r["editors"].append(user["id"])
+                r.pop("self_checked", None)
                 r.update(ai=dict(model=ai, prompt=assistance.VERSION), note="", reviewer=None)
             if cloud:
                 cloud.save(user, d, "fill", ", ".join(body.changes))
@@ -746,6 +887,7 @@ def create_app(root=None):
                         r["state"] == "pending" and not r["errors"] and body.checked,
                         "Önce hataları giderip akademik kontrolü doğrulayın.",
                     )
+                r.pop("self_checked", None)
                 r["original_checked"] = bool(body.decision == "approved" and body.original_checked)
                 r.update(
                     state=body.decision,

@@ -62,6 +62,73 @@ class WorkspaceTests(unittest.TestCase):
         engineer = self.member("engineer")
         self.assertEqual(engineer.get("/api/template/text/prompt").status_code, 403)
 
+    def test_raw_workflow_counts_permissions_archive_and_self_check(self):
+        reviewer = self.member("reviewer")
+        contributor = self.member("contributor")
+        raw = ("TYT Matematik\nÇözümlü çalışma kâğıdı\nKaynak: Sentetik\n"
+               "Soru 1. Kenarları 8 ve 5 olan dikdörtgenin çevresi kaçtır?\n"
+               "A) 26 B) 20\nCevap: A) 26\nÇözüm: 2 × (8 + 5) = 26\n"
+               "Soru 2. Bir ifade hakkında ne söylenebilir?\nCevap: A\nÇözüm: Örnek.").encode()
+        created = self.owner.post("/api/datasets", data={"subject": "Matematik", "topic": "Karma",
+            "source_type": "synthetic", "program": "TYT"}, files={"file": ("ham.txt", raw)})
+        self.assertTrue(created.is_success, created.text)
+        path = "/api/datasets/" + created.json()["id"]
+        d = self.owner.get(path).json()
+        self.assertEqual(d["summary"]["total"], 2)
+        self.assertEqual(d["summary"]["issues"], 2)
+        self.assertEqual(d["summary"]["pending"], 0)
+        first, second = d["rows"]
+        self.assertEqual(first["data"]["topic"], "Geometri · Dikdörtgen")
+        self.assertEqual(first["data"]["program"], "TYT")
+        self.assertEqual(first["data"]["source_ref"], "ham.txt")
+        self.assertEqual(first["inferred_fields"], ["topic"])
+        self.assertFalse(second["data"]["topic"])
+        self.assertEqual(self.owner.post(path + "/infer-topics", json={"revision": 1}).json(),
+                         {"changed": 0, "missing": 1})
+        body = dict(revision=1, source_id=d["sources"][0]["id"], source_type="synthetic", confirm=True)
+        self.assertEqual(reviewer.post(path + "/source-rights", json=body).status_code, 403)
+        self.assertEqual(self.owner.post(path + "/source-rights", json=dict(body, confirm=False)).status_code, 400)
+        self.assertEqual(self.owner.post(path + "/source-rights", json=body).json()["changed"], 2)
+        summary = self.owner.get(path).json()["summary"]
+        self.assertEqual((summary["issues"], summary["pending"], summary["approved"]), (1, 1, 0))
+        self.assertEqual(self.owner.get("/api/datasets").json()[0]["summary"]["pending"], 1)
+        review = dict(revision=2, decision="approved", ids=[first["id"]], checked=True)
+        self.assertEqual(self.owner.post(path + "/review", json=review).status_code, 403)
+        self.assertTrue(self.owner.post(path + "/self-check/" + first["id"],
+                                      json={"revision": 2, "confirm": True}).is_success)
+        d = self.owner.get(path).json()
+        self.assertTrue(d["rows"][0]["self_checked"])
+        self.assertEqual(d["summary"]["approved"], 0)
+        self.assertEqual(self.owner.post(path + "/release", json={"revision": 3}).status_code, 422)
+        archive = {"revision": 3, "confirm": True}
+        self.assertEqual(contributor.post(path + "/archive", json=archive).status_code, 403)
+        self.assertTrue(self.owner.post(path + "/archive", json=archive).is_success)
+        self.assertEqual(self.owner.get(path).status_code, 404)
+        self.assertEqual(self.owner.get("/api/datasets").json(), [])
+        self.assertEqual(self.owner.get("/api/datasets?archived=true").json()[0]["id"], created.json()["id"])
+        self.assertEqual(reviewer.get("/api/datasets?archived=true").status_code, 403)
+        self.assertTrue(self.owner.post(path + "/restore", json={"revision": 4, "confirm": True}).is_success)
+        self.assertTrue(self.owner.get(path).is_success)
+        self.assertTrue(reviewer.post(path + "/review", json=dict(review, revision=5)).is_success)
+        self.assertEqual(self.owner.post(path + "/archive", json={"revision": 6, "confirm": True}).status_code, 409)
+        duplicate = self.owner.post("/api/datasets", data={"did": created.json()["id"], "revision": 6},
+                                    files={"file": ("renamed.txt", raw)})
+        self.assertEqual(duplicate.status_code, 409)
+        self.assertTrue(self.owner.post("/api/datasets", data={"title": "Yeni test"},
+                                       files={"file": ("renamed.txt", raw)}).is_success)
+
+    def test_legacy_summary_uses_existing_counters(self):
+        created = self.owner.post("/api/datasets", data={"demo": True}).json()
+        with sqlite3.connect(Path(self.root) / "studio.sqlite3") as db:
+            legacy = dict(created["summary"])
+            legacy["pending"] = legacy.pop("pending_total")
+            db.execute("UPDATE datasets SET summary=? WHERE id=?", (json.dumps(legacy), created["id"]))
+        with patch("studio.api.get_dataset", side_effect=AssertionError("Must not load old payload")):
+            response = self.owner.get("/api/datasets")
+        self.assertTrue(response.is_success, response.text)
+        self.assertEqual(response.json()[0]["summary"]["pending"], 4)
+        self.assertEqual(response.json()[0]["summary"]["pending_total"], 6)
+
     def test_sessions_and_roles(self):
         self.assertEqual(self.client().get("/api/datasets").status_code, 401)
         self.assertEqual(TestClient(self.app).post("/api/logout").status_code, 403)
@@ -351,7 +418,8 @@ class WorkspaceTests(unittest.TestCase):
         response = self.owner.post(
             path, data={"kind": "preference"}, files={"file": ("x.jsonl", json.dumps(row).encode())}
         )
-        self.assertEqual(response.json()["summary"]["pending"], 1)
+        self.assertEqual(response.json()["summary"]["pending"], 0)
+        self.assertEqual(response.json()["summary"]["pending_total"], 1)
         self.assertEqual(response.json()["summary"]["issues"], 1)
         self.assertEqual(self.owner.post(path, files={"file": ("x.jsonl", b"{")}).status_code, 422)
         self.assertEqual(self.owner.post(path, files={"file": ("x.exe", b"test")}).status_code, 422)
@@ -430,6 +498,55 @@ class ProcessingTests(unittest.TestCase):
         self.assertEqual((stats["train"], stats["validation"], stats["test"]), (2400, 300, 300))
         with self.assertRaises(ValueError):
             self.rows(body + "Bir fazla\n", "text", "csv")
+
+    def test_numbered_word_headings_and_mixed_topics(self):
+        from docx import Document
+
+        questions = [
+            ("3x + 7 = 25 olduğuna göre x kaçtır?", "Birinci dereceden denklemler"),
+            ("240 TL olan kitabın fiyatına %15 indirim uygulanıyor.", "Yüzde problemleri"),
+            ("Kız öğrencilerin erkek öğrencilere oranı 3/5’tir.", "Oran ve orantı"),
+            ("f(x) = 2x − 3 fonksiyonu için f(5) kaçtır?", "Fonksiyonlar"),
+            ("Bir araç 180 km yolu sabit 60 km/saat hızla gidiyor.", "Hareket problemleri"),
+            ("5, 7 ve 9 sayılarının aritmetik ortalaması kaçtır?", "Aritmetik ortalama"),
+            ("Rastgele çekilen bilyenin mavi olma olasılığı nedir?", "Olasılık"),
+            ("Kenarları 8 cm ve 5 cm olan dikdörtgenin çevresi kaçtır?", "Geometri · Dikdörtgen"),
+        ]
+        doc = Document()
+        doc.add_paragraph("TYT Matematik")
+        doc.add_paragraph("Çözümlü çalışma kâğıdı | Temel kavramlar ve problemler")
+        doc.add_paragraph("Kaynak: TTC-SENTETIK-MAT-001")
+        for i, (question, _) in enumerate(questions, 1):
+            if i == 5:
+                doc.add_paragraph("Çözümlü çalışma kâğıdı – devam")
+            doc.add_paragraph(f"Soru {i}. {question}")
+            doc.add_paragraph("A) 1 B) 2")
+            doc.add_paragraph("Cevap: A) 1")
+            doc.add_paragraph("Çözüm: Örnek çözüm.")
+        f = io.BytesIO()
+        doc.save(f)
+        rows = ingest.parse("ham.docx", f.getvalue(), "question", {"subject": "Matematik"})
+        self.assertEqual(len(rows), 8)
+        self.assertEqual([r["data"]["topic"] for r in rows], [topic for _, topic in questions])
+        self.assertTrue(all(r["data"]["options"].startswith("A)") for r in rows))
+        self.assertTrue(all(r["data"]["correct_answer"] == "A) 1" for r in rows))
+        self.assertNotIn("çalışma kâğıdı", rows[3]["data"]["solution"].lower())
+        self.assertEqual(rows[0]["data"]["question_text"], questions[0][0])
+        explicit = ingest.parse("ham.txt", "Soru: Dikdörtgenin çevresi?".encode(),
+                                "question", {"subject": "Matematik", "topic": "Geometri"})[0]
+        self.assertEqual(explicit["data"]["topic"], "Geometri")
+        self.assertFalse(explicit["inferred_fields"])
+
+    def test_windows_question_headers(self):
+        raw = ("TYT Matematik\r\nKaynak: Sentetik\r\n"
+               "Soru 1. Dikdörtgenin çevresi kaçtır?\r\nCevap: 26\r\n"
+               "Çözüm: 2 × (8 + 5) = 26\r\nSayfa 2\r\n"
+               "Soru 2. Bir üçgenin çevresi kaçtır?\r\nCevap: 15\r\nÇözüm: 3 + 5 + 7 = 15")
+        rows = ingest.parse("windows.txt", raw.encode(), "question", {"subject": "Matematik"})
+        self.assertEqual(len(rows), 2)
+        self.assertNotIn("Sayfa 2", rows[0]["data"]["solution"])
+        self.assertEqual(rows[0]["data"]["question_text"], "Dikdörtgenin çevresi kaçtır?")
+        self.assertEqual(rows[0]["data"]["topic"], "Geometri · Dikdörtgen")
 
     def test_office(self):
         from docx import Document

@@ -1,5 +1,7 @@
 'use strict';
-const rightsText = 'Bu kaynağı seçtiğim amaçla kullanma iznim olduğunu doğruladım.';
+const rightsText = 'Bu kaynakları seçtiğim amaçla (eğitim verisi dahil) kullanma iznim olduğunu doğruladım.';
+const sourceTypes = {unknown: 'Henüz doğrulanmadı', original: 'Kendi özgün içeriğim', synthetic: 'Sentetik / AI ile oluşturulmuş', open: 'Açık lisanslı', licensed: 'İzin alınmış'};
+const subjectOptions = ['Matematik','Türkçe','Fizik','Kimya','Biyoloji','Tarih','Coğrafya','Felsefe','İngilizce','Fen Bilimleri','Sosyal Bilgiler','Geometri'];
 const setUrl = (s) => 'datasets/' + active.id + '/' + s;
 const values = (form) => Object.fromEntries(new FormData(form));
 let proposed = {},
@@ -35,21 +37,28 @@ function uploader(append, file) {
             'title',
             '',
             'maxlength="140" placeholder="Örn. TYT Matematik · Aralık"',
-          ) + select('İçerik türü', 'kind', cfg.kinds)
+          ) + select('Veri türü / içerik biçimi', 'kind', cfg.kinds)
     }
     <small id="info"></small>
     <details open class="preparationHelp"><summary>Şablon ve hazır prompt ile veri hazırla</summary>
     ${preparationSteps}<div id="preparationTools"></div></details>
     <p>Alternatif: Hazır şablon kullanmadan doğrudan ham dosyanı aşağıdan yükleyebilirsin.</p>
-    <label class="file">Kaynak dosya<input name="file" type="file" accept=".pdf,.docx,.xlsx,.json,.jsonl,.csv,.tsv,.txt,.md,.jpg,.jpeg,.png,.webp"></label>
+    <label class="file">Ham veri veya hazırlanmış veri dosyası<input name="file" type="file" accept=".pdf,.docx,.xlsx,.json,.jsonl,.csv,.tsv,.txt,.md,.jpg,.jpeg,.png,.webp"></label>
     <details id="keyupload"><summary>Ayrı cevap anahtarı ekle</summary>
     <p>Her iki tabloda da aynı benzersiz question_id olmalı. Anahtarda correct_answer ve varsa solution sütunlarını kullan. İki dosya toplam 15 MB olabilir.</p>
     <label class="file">Cevap anahtarı<input name="answer_key" type="file" accept=".csv,.tsv,.xlsx,.json,.jsonl"></label></details>
     <details><summary>Dosya yerine metin yapıştır</summary>${field('Kaynak metin', 'paste', '', 'rows="5" placeholder="Soru: 3 × 4 kaçtır?&#10;Cevap: 12&#10;Çözüm: 4 + 4 + 4 = 12"', true)}</details>
-    <div class="two">${field('Ders', 'subject', '', 'maxlength="150" placeholder="Matematik"')}${field('Konu', 'topic', '', 'maxlength="250" placeholder="Üslü ifadeler"')}</div>
+    <div class="two">${field('Ders (otomatik veya seç)', 'subject', '', 'list="subjectList" maxlength="150" placeholder="Otomatik · Matematik"')}${field('Ortak konu (isteğe bağlı)', 'topic', '', 'maxlength="250" placeholder="Boş = her soruyu ayrı tespit et"')}</div>
+    <datalist id="subjectList">${subjectOptions.map(s => `<option value="${esc(s)}"></option>`).join('')}</datalist>
+    <p id="autoTopicInfo">Konuyu boş bıraktığında sistem her soruyu ayrı sınıflandırmayı dener. Belirsiz kayıtlar incelemeye kalır.</p>
+    <details id="advancedUpload"><summary>Gelişmiş bilgiler</summary>
+    ${field('Program / sınav', 'program', '', 'list="programList" maxlength="80" placeholder="TYT, AYT, LGS…"')}<datalist id="programList">${['TYT','AYT','LGS','DGS','KPSS','YDT'].map(s=>`<option value="${s}"></option>`).join('')}</datalist>
     <div class="two" id="curr">${field('Sınıf', 'grade', '', 'maxlength="4" placeholder="9"')}${field('Müfredat sürümü', 'curriculum_version', '', 'maxlength="80" placeholder="2024"')}</div>
-    <small>Bu bilgiler dosyadaki boş alanları tamamlar.</small>
-    ${field('Kaynak referansı', 'source', '', 'maxlength="500" placeholder="Boşsa dosya adı kullanılır"')}
+    </details><small>Belirttiğin ortak bilgiler yalnızca dosyadaki boş alanları tamamlar.</small>
+    ${field('Kaynak referansı (ad veya bağlantı)', 'source', '', 'maxlength="500" placeholder="Boşsa dosya adı kullanılır"')}
+    <small>Kaynak adı izin belgesi değildir. İzin beyanı dosyadaki tüm kayıtlar ve varsa ek cevap anahtarı içindir.</small>
+    ${select('Kaynak türü / izin dayanağı', 'source_type', sourceTypes)}
+    ${field('Lisans / izin açıklaması', 'permission_basis', '', 'maxlength="500" placeholder="Lisans adı, izin belgesi veya açıklama"')}
     ${check('rights', rightsText)}
     ${actionbar(btn('close', 'Vazgeç') + submit('Veriyi hazırla', 'upload'))}</form>`,
   );
@@ -62,9 +71,17 @@ function uploader(append, file) {
     $('#keyupload').hidden = k !== 'question';
     f.answer_key.disabled = k !== 'question';
     $('#info').textContent = kindText[k];
-    $('#curr').hidden = k !== 'curriculum';
+    $('#curr').hidden = false;
+    $('#autoTopicInfo').hidden = k !== 'question';
+    if (k === 'curriculum') $('#advancedUpload').open = true;
   }
   if (!append) f.kind.onchange = change;
+  f.source_type.onchange = () => { if (f.source_type.value === 'unknown') f.rights.checked = false; };
+  if (!append) {
+    const nameFromFile = () => { if (!f.title.value.trim() && f.file.files[0]) f.title.value = f.file.files[0].name.replace(/\.[^.]+$/, '').slice(0, 140); };
+    f.file.addEventListener('change', nameFromFile);
+    if (file) f.title.value = file.name.replace(/\.[^.]+$/, '').slice(0, 140);
+  }
   if (file) {
     const dt = new DataTransfer();
     dt.items.add(file);
@@ -101,6 +118,7 @@ function editRow(id) {
   const notes = (list, cl) =>
     list.map((s) => `<div class="flag ${cl}">${icon('alert', 16)}${esc(s)}</div>`).join('');
   const canApprove = review && !own && !r.errors.length && r.state === 'pending';
+  const canSelfCheck = owner && own && !r.errors.length && r.state === 'pending' && !r.self_checked;
   const visual = ['PDF', 'OCR'].includes(r.method);
   const num = r.location.match(/^Sayfa (\d+)/)?.[1] || 1;
   const preview = '/api/source/' + r.source + '/preview/' + num;
@@ -120,10 +138,13 @@ function editRow(id) {
     <details open><summary>Ham metin</summary><pre>${esc(raw())}</pre></details>
     </section><section class="cleaned"><h3>Yapılandırılmış kayıt</h3>
     ${notes(r.errors, 'red')}${notes(r.warnings, 'amber')}
+    ${r.inferred_fields?.length ? `<p>${badge('Otomatik öneri', 'purple')} ${esc(r.inferred_fields.map(k => cfg.labels[k]).join(', '))} · İnsan kontrolü gerekli.</p>` : ''}
     <form id="edit">
-      ${mainFields.map(input).join('')}<div class="two">${['subject', 'topic', 'grade', 'curriculum_version', 'outcome_code', 'program', 'exam_year', 'difficulty', 'language', 'source_ref', 'source_id', 'family'].map(input).join('')}
-      ${select('Veri bölümü', 'split', { '': 'Otomatik', ...sections })}</div>
+      ${mainFields.map(input).join('')}<div class="two">${['subject', 'topic', 'language', 'source_ref'].map(input).join('')}</div>
+      <details ${active.kind === 'curriculum' ? 'open' : ''}><summary>Gelişmiş bilgiler</summary><div class="two">${['grade', 'curriculum_version', 'outcome_code', 'program', 'exam_year', 'difficulty', 'source_id', 'family'].map(input).join('')}
+      ${select('Veri bölümü', 'split', { '': 'Otomatik', ...sections })}</div></details>
       <small>Aynı sorunun türevlerine aynı varyant grubunu ver. Bu kayıtlar birlikte ayrılır.</small>
+      ${r.source_type ? `<p>Kaynak türü: ${esc(sourceTypes[r.source_type] || r.source_type)}${r.permission_basis ? ' · ' + esc(r.permission_basis) : ''}</p>` : ''}
       ${check('rights', rightsText, r.rights)}
       <div id="suggestions"></div>
       ${write ? actionbar((cfg.ai ? btn('suggest', 'AI önerisi al', 'ai') : '') + submit('Değişiklikleri kaydet', 'check')) : ''}
@@ -132,7 +153,10 @@ function editRow(id) {
     <h3>Akademik inceleme</h3><p>Hazırlayan · ${esc(r.editors.map(findName).join(', '))}</p>
     ${r.reviewer ? `<p>${r.state === 'rejected' ? 'Reddeden' : 'Onaylayan'} · ${esc(findName(r.reviewer))}</p>` : ''}
     ${r.note ? `<blockquote>${esc(r.note)}</blockquote>` : ''}
-    ${own ? '<p>Kendi kaydını onaylayamazsın. Yönetici, Ekip sekmesinden bir inceleyen davet edebilir.</p>' : ''}
+    ${own ? '<p>Kendi hazırladığın/düzenlediğin kayıt için bağımsız onay gerekli. Yönetici başka bir hazırlayanın kaydını onaylayabilir.</p>' : ''}
+    ${r.self_checked ? '<p>Öz kontrol tamamlandı. Eğitim paketi için bağımsız inceleme hâlâ gerekli.</p>' : ''}
+    ${canSelfCheck ? btn('selfCheck', 'Öz kontrolü tamamla (test)', 'check') : ''}
+    ${owner && own ? btn('inviteReviewer', 'İnceleyen davet et', 'users') : ''}
     ${
       review
         ? `<form id="decision">${field('İnceleme notu', 'note', '', 'maxlength="800" placeholder="Ret için zorunlu"')}
@@ -341,6 +365,42 @@ async function action(el) {
     case 'upload':
     case 'append':
       return uploader(act === 'append');
+    case 'inferTopics': {
+      const result = await api(setUrl('infer-topics'), { revision: active.revision });
+      return refresh(result.changed + ' kayıt otomatik tamamlandı · ' + result.missing + ' kayıt konu incelemesi bekliyor.');
+    }
+    case 'archiveDraft': {
+      if (!confirm(active.title + ' taslağı listeden kaldırılacak. Ham kaynak ve işlem geçmişi korunur; Arşiv’den geri yüklenebilir. Devam?')) return;
+      await api(setUrl('archive'), { revision: active.revision, confirm: true });
+      modal.close();
+      location.hash = '#sets';
+      return notice('Taslak arşivlendi.');
+    }
+    case 'archivedDrafts': {
+      const items = await api('datasets?archived=true');
+      return dialog('Arşivlenen taslaklar', items.length ? items.map(d => `<section class="panel"><div class="row"><div class="grow"><b>${esc(d.title)}</b><p>${d.summary.total} kayıt · ${esc(date(d.updated_at))}</p></div>${btn('restoreDraft', 'Geri yükle', 'back', '', 'data-id="'+esc(d.id)+'" data-revision="'+esc(d.revision)+'"')}</div></section>`).join('') : '<p>Arşivde taslak yok.</p>');
+    }
+    case 'restoreDraft': {
+      if (!confirm('Bu taslak tekrar çalışma alanına eklensin mi?')) return;
+      await api('datasets/' + id + '/restore', { revision: Number(el.dataset.revision), confirm: true });
+      await render();
+      return notice('Taslak geri yüklendi.');
+    }
+    case 'sourceRights': {
+      const options = Object.fromEntries(active.sources.map(s => [s.id, [s.name, active.rows.filter(r=>r.source===s.id && r.state==='pending' && !r.rights).length]]).filter(([,v])=>v[1]).map(([id,v])=>[id,v[0]+' · '+v[1]+' kayıt']));
+      if (!Object.keys(options).length) return notice('İzin bekleyen taslak yok.');
+      return dialog('Toplu kaynak izni', `<form id="sourceRightsForm">${select('Kaynak dosya', 'source_id', options)}${select('İzin dayanağı', 'source_type', sourceTypes)}${field('Lisans / izin açıklaması', 'permission_basis', '', 'maxlength="500"')}${check('confirm',rightsText)}<p>Yalnızca seçilen dosyanın izin bekleyen taslakları (varsa ilgili cevap anahtarı dahil) güncellenir. Akademik onay verilmez.</p>${actionbar(submit('İzni kaydet', 'check'))}</form>`);
+    }
+    case 'selfCheck': {
+      if (edited) throw Error('Önce değişikliklerini kaydet.');
+      if (!confirm('Kaynağı ve akademik doğruluğu kontrol ettim. Bu işlem bağımsız onay yerine geçmez.')) return;
+      await api(setUrl('self-check/' + current.id), {revision: active.revision, confirm:true});
+      return refresh('Öz kontrol kaydedildi. Bağımsız onay bekleniyor.');
+    }
+    case 'inviteReviewer': {
+      dialog('İnceleyen davet et', `<form id="invite"><input type="hidden" name="role" value="reviewer"><p>Kaydı hazırlamamış bir ekip üyesi, davet koduyla katılarak akademik onay verebilir.</p>${actionbar(submit('Davet kodu oluştur'))}</form>`);
+      return;
+    }
     case 'filter':
       filter = key;
       page = 0;
@@ -464,6 +524,12 @@ async function send(form) {
       }
       return upload(data);
     }
+    case 'sourceRightsForm': {
+      if (!f.confirm.checked) throw Error('Kaynak kullanım hakkını doğrula.');
+      if (obj.source_type === 'unknown') throw Error('İzin dayanağı seç.');
+      const result = await api(setUrl('source-rights'), { revision: active.revision, source_id: obj.source_id, source_type: obj.source_type, permission_basis: obj.permission_basis, confirm:true });
+      return refresh(result.changed + ' kaydın kaynak izni kaydedildi.');
+    }
     case 'requestBatch':
       return requestBatch(form);
     case 'acceptBatch':
@@ -473,14 +539,18 @@ async function send(form) {
         const { value, displayText, originalText } = f[k];
         return [k, value === displayText ? originalText : value];
       }));
-      await api(setUrl('edit/' + current.id), {
+      const rid = current.id, before = current.errors.length;
+      await api(setUrl('edit/' + rid), {
         revision: active.revision,
         data,
         split: obj.split,
         rights: f.rights.checked,
         ai_used: aiUsed,
       });
-      return refresh('Kaydedildi. Kayıt yeniden inceleme bekliyor.');
+      await refresh('Kaydedildi. Kalite kontrolü yenilendi.');
+      const saved = active?.rows.find(r => r.id === rid);
+      if (saved) notice(before && !saved.errors.length ? 'Kaydedildi. Hatalar giderildi; onay bekliyor.' : saved.errors.length ? 'Kaydedildi. ' + saved.errors.length + ' hata kaldı.' : 'Kaydedildi. Onay bekliyor.');
+      return;
     }
     case 'release':
       await api(setUrl('release'), { revision: active.revision, parquet: !!obj.parquet });

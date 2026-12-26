@@ -218,8 +218,11 @@ class Cloud:
         if revision is not None and revision != d["revision"]:
             raise HTTPException(409, "Bu set değişti. Sayfayı yenileyin.")
         data = json.loads(self.read(user, d.pop("entry")))
-        d.update(rows=data["rows"], locks=data["locks"], lock_version=data.get("lock_version", 0))
+        d.update(rows=data["rows"], locks=data["locks"], lock_version=data.get("lock_version", 0),
+                 archived=bool(data.get("archived")))
         d["summary"] = overview(inspect(d))
+        if d["archived"]:
+            d["summary"]["archived"] = True
         return d
 
     def save(self, user, d, op, detail, *, sources=(), release=None):
