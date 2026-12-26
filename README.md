@@ -42,7 +42,16 @@ Linux ve macOS'ta aynı komutlar için `.venv/bin/python` kullan. Port doluysa `
 
 ## Kendi kaynakların
 
-**Yeni veri seti** ile dosya seç, sürükleyip bırak veya metin yapıştır. Desteklenen uzantılar PDF, DOCX, XLSX, CSV, TSV, JSON, JSONL, TXT, MD, JPG, JPEG, PNG ve WEBP. Metinler UTF-8 olmalı. JSON için nesne, dizi veya `records` listesi kullanılabilir. Şablonları arayüzdeki **Kılavuz** bölümünden indirebilirsin.
+**Yeni veri seti** ile dosya seç, sürükleyip bırak veya metin yapıştır. Desteklenen uzantılar PDF, DOCX, XLSX, CSV, TSV, JSON, JSONL, TXT, MD, JPG, JPEG, PNG ve WEBP. Metinler UTF-8 olmalı. JSON için nesne, dizi veya `records` listesi kullanılabilir. Şablonları ve veri türüne özel hazır promptları **Yeni veri seti** veya **Kılavuz** bölümünden alabilirsin.
+
+### Harici yapay zekâ ile ortak veri standardı
+
+1. İçerik türünü seç ve CSV (boş başlık) veya JSONL (sentetik örnek) şablonunu indir. Dolu CSV örneği de bulunur.
+2. Ham kaynak belgeni ve şablonu tercih ettiğin AI aracına ekle. **Hazır promptu göster → Promptu kopyala** ile sürümlü kuralları yapıştır. Harici servise yalnızca paylaşım izni olan, kişisel veri içermeyen kaynak gönder.
+3. Modelin oluşturduğu dosyayı indir, aynı türdeki veri setine yükle. Sentetik örnek satırları gerçek veri olarak yükleme; asıl belgeyi ve modelin inceleme notunu inceleyenin erişebileceği yerde sakla.
+4. Kalite kontrollerinden ve bağımsız akademik onaydan sonra yönetici sürüm oluşturur. Eğitim yalnızca onaylı paketle yapılır. Prompt kuralları tek başına model çıktısının doğruluğunu garanti etmez; inceleme zorunludur.
+
+Bu akış ücretli bir AI API entegrasyonu gerektirmez. Ham belgeyi doğrudan yükleme seçeneği de korunur.
 
 | İçerik | Temel alanlar | Çıktı |
 | --- | --- | --- |
