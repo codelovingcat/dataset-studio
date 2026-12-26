@@ -61,9 +61,10 @@ function uploader(append, file) {
     <div class="two">${field('Ders (karma testte boş bırak)', 'subject', '', 'list="subjectList" maxlength="150" placeholder="Otomatik · Matematik"')}${field('Ortak konu (isteğe bağlı)', 'topic', '', 'maxlength="250" placeholder="Boş = her soruyu ayrı tespit et"')}</div>
     <datalist id="subjectList">${subjectOptions.map(s => `<option value="${esc(s)}"></option>`).join('')}</datalist>
     <p id="autoTopicInfo">Karma testte ders ve konuyu boş bırak. Her soru ayrı değerlendirilir. Belirsiz kalanları “Konu eksik” sekmesinde inceleyebilirsin. Onay için soru, doğru cevap, çözüm, ders, konu ve kaynak izni gerekir. Dil Türkçe, kaynak dosya adı olarak başlar.</p>
+    <div class="two">${select('Hedef sınıf (biliniyorsa)', 'grade', {'': 'Belirtilmedi / karma', ...Object.fromEntries(Array.from({length:12},(_,i)=>[String(i+1),(i+1)+'. sınıf']))})}${field('Program / sınav', 'program', '', 'list="programList" maxlength="80" placeholder="TYT, AYT, LGS…"')}<datalist id="programList">${['TYT','AYT','LGS','DGS','KPSS','YDT'].map(s=>`<option value="${s}"></option>`).join('')}</datalist>
+    </div><small>Hedef sınıf, sorunun hazırlandığı sınıftır. TYT/AYT için kesin sınıf bilinmiyorsa boş bırak; müfredat eşleşmesi ayrıca gösterilir.</small>
     <details id="advancedUpload"><summary>Gelişmiş bilgiler</summary>
-    ${field('Program / sınav', 'program', '', 'list="programList" maxlength="80" placeholder="TYT, AYT, LGS…"')}<datalist id="programList">${['TYT','AYT','LGS','DGS','KPSS','YDT'].map(s=>`<option value="${s}"></option>`).join('')}</datalist>
-    <div class="two" id="curr">${field('Sınıf', 'grade', '', 'maxlength="4" placeholder="9"')}${field('Müfredat sürümü', 'curriculum_version', '', 'maxlength="80" placeholder="2024"')}</div>
+    <div id="curr">${field('Müfredat sürümü', 'curriculum_version', '', 'maxlength="80" placeholder="2024"')}</div>
     </details><small>Belirttiğin ortak bilgiler yalnızca dosyadaki boş alanları tamamlar.</small>
     ${field('Kaynak referansı (ad veya bağlantı)', 'source', '', 'maxlength="500" placeholder="Boşsa dosya adı kullanılır"')}
     <small>Kaynak adı izin belgesi değildir. İzin beyanı dosyadaki tüm kayıtlar ve varsa ek cevap anahtarı içindir.</small>
@@ -74,6 +75,7 @@ function uploader(append, file) {
   );
   const form = $('#upload'),
     f = form.elements;
+  f.grade.value = '';
   if (append) form.dataset.did = active.id;
   function change() {
     const k = append ? active.kind : f.kind.value;
@@ -149,9 +151,10 @@ function editRow(id) {
     </section><section class="cleaned"><h3>Yapılandırılmış kayıt</h3>
     ${notes(r.errors, 'red')}${notes(r.warnings, 'amber')}
     ${r.inferred_fields?.length ? `<p>${badge('Otomatik öneri', 'purple')} ${esc(r.inferred_fields.map(k => cfg.labels[k]).join(', '))} · İnsan kontrolü gerekli.</p>` : ''}
+    ${active.kind === 'question' ? `<section class="panel"><h4>Müfredat eşleşmesi (öneri)</h4><p>Hedef sınıf: ${esc(r.data.grade ? r.data.grade + '. sınıf' : 'Belirtilmedi')}. Bu bilgi, konunun öğretildiği sınıftan farklı olabilir.</p>${(r.curriculum_alignment || []).length ? r.curriculum_alignment.map(a => `<p>${esc(a.grade)}. sınıf · ${esc(a.theme)} · ${esc(a.outcome_code)} · ${esc(a.curriculum_version)}<br>${['https://tymm.meb.gov.tr/ortaokul-matematik-dersi/unite/457','https://tymm.meb.gov.tr/ortaokul-matematik-dersi/unite/451'].includes(a.source_url) ? `<a href="${esc(a.source_url)}" target="_blank" rel="noopener noreferrer">MEB resmî kaynağı</a>` : ''}</p>`).join('') : '<p>Doğrulanmış katalogda eşleşme bulunamadı. Sınıf veya kazanım kodu tahmin edilmedi.</p>'}</section>` : ''}
     <form id="edit">
-      ${mainFields.map(input).join('')}<div class="two">${['subject', 'topic', 'language', 'source_ref'].map(input).join('')}</div>
-      <details ${active.kind === 'curriculum' ? 'open' : ''}><summary>Gelişmiş bilgiler</summary><div class="two">${['grade', 'curriculum_version', 'outcome_code', 'program', 'exam_year', 'difficulty', 'source_id', 'family'].map(input).join('')}
+      ${mainFields.map(input).join('')}<div class="two">${['subject', 'topic', 'grade', 'program', 'language', 'source_ref'].map(input).join('')}</div>
+      <details ${active.kind === 'curriculum' ? 'open' : ''}><summary>Gelişmiş bilgiler</summary><div class="two">${['curriculum_version', 'outcome_code', 'exam_year', 'difficulty', 'source_id', 'family'].map(input).join('')}
       ${select('Veri bölümü', 'split', { '': 'Otomatik', ...sections })}</div></details>
       ${active.kind === 'question' ? '<small>Gelişmiş alanlar isteğe bağlıdır. Kaynak kayıt kodu yalnızca ayrı cevap anahtarını eşlerken gerekir. Aynı sorunun farklı biçimlerini tek bölümde tutmak için aynı varyant grubunu kullan.</small>' : ''}
       ${r.source_type ? `<p>Kaynak türü: ${esc(sourceTypes[r.source_type] || r.source_type)}${r.permission_basis ? ' · ' + esc(r.permission_basis) : ''}</p>` : ''}
