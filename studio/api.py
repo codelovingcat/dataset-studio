@@ -65,7 +65,7 @@ def serialized(d):
     if d.get("archived"):
         d["summary"]["archived"] = True
     rows = [
-        {k: v for k, v in r.items() if k not in {"errors", "warnings", "number", "keys", "split"}}
+        {k: v for k, v in r.items() if k not in {"errors", "warnings", "number", "keys", "split", "curriculum_alignment"}}
         for r in d["rows"]
     ]
     body = dump({"rows": rows, "locks": d["locks"], "lock_version": d.get("lock_version", 0),
