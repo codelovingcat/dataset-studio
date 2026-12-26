@@ -19,7 +19,6 @@ from studio.api import create_app
 def exercise_static_host(browser):
     """Use the published web/ layout and intercept every request locally."""
     site = "https://dataset-studio.turkishtechcommunity.com"
-    backend = "https://dataset-studio-ttc.onrender.com/"
     web = Path(__file__).resolve().parents[1] / "web"
     for status in (200, 404):
         page = browser.new_page()
@@ -27,8 +26,6 @@ def exercise_static_host(browser):
 
         def serve(route):
             url = route.request.url
-            if url == backend:
-                return route.fulfill(content_type="text/html", body="<h1>FastAPI</h1>")
             if url == site + "/api/session":
                 return route.fulfill(status=status, path=web / "index.html")
             path = urlsplit(url).path
@@ -39,7 +36,9 @@ def exercise_static_host(browser):
 
         page.route("**/*", serve)
         page.goto(site + "/")
-        page.wait_for_url(backend, timeout=7000)
+        expect(page.get_by_role("heading", name="Dataset Studio açılamadı")).to_be_visible(timeout=7000)
+        expect(page.get_by_role("button", name="Yeniden dene")).to_be_visible()
+        assert page.url == site + "/"
         assert {"/style.css", "/ui.js", "/app.js", "/batch.js", "/actions.js"} <= assets
         page.close()
 

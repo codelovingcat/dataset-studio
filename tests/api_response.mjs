@@ -41,12 +41,14 @@ test('session requires the expected initial boolean', async () => {
   assert.equal((await api('session')).initial, false);
 });
 
-test('static-only fallback redirects only the approved custom domain', async () => {
-  const html = () => new Response('<html>static</html>', {headers:{'Content-Type':'text/html'}});
-  const custom = harness(html(), 'https://dataset-studio.turkishtechcommunity.com');
-  await assert.rejects(custom.api('session'), /yönlendiriliyorsun/);
-  assert.deepEqual(custom.redirects, ['https://dataset-studio-ttc.onrender.com/']);
-  const preview = harness(html(), 'https://preview.invalid');
-  await assert.rejects(preview.api('session'), /geçerli yanıt/);
-  assert.deepEqual(preview.redirects, []);
+test('missing API never redirects away from the current origin', async () => {
+  for (const origin of ['https://dataset-studio.turkishtechcommunity.com', 'https://preview.invalid', 'http://localhost:8000']) {
+    for (const status of [200, 404]) {
+      const { api, redirects } = harness(new Response('<html>static</html>', {
+        status, headers: {'Content-Type':'text/html'},
+      }), origin);
+      await assert.rejects(api('session'), /geçerli yanıt/);
+      assert.deepEqual(redirects, []);
+    }
+  }
 });

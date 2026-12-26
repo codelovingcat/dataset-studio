@@ -123,12 +123,9 @@ async function api(url, data = undefined) {
     body: upload ? data : JSON.stringify(data),
   });
   const info = await res.json().catch(() => undefined);
-  // A static-only deployment may return index.html or 404 for /api/session.
-  // Never submit credentials to that host or redirect a local installation.
-  if (url === 'session' && location.origin === 'https://dataset-studio.turkishtechcommunity.com'
-    && (res.status === 404 || (res.ok && !info && res.headers.get('content-type')?.includes('text/html')))) {
-    location.replace('https://dataset-studio-ttc.onrender.com/');
-    throw Error('Ekip çalışma alanına yönlendiriliyorsun.');
+  // A missing API must fail on the current origin, never navigate to the backend.
+  if (url === 'session' && (res.status === 404 || (res.ok && !info && res.headers.get('content-type')?.includes('text/html')))) {
+    throw Error('Uygulama sunucusundan geçerli yanıt alınamadı.');
   }
   if (!res.ok) {
     if (res.status === 401 && url !== 'session' && !url.startsWith('auth')) location.reload();
