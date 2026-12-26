@@ -128,6 +128,8 @@ def record(row, kind, defaults, locator, raw, trigger=""):
         data[SPEC[kind][0]] = clean(raw)
     if max(map(len, data.values())) > 24000 or len(raw) > 48000:
         raise ValueError(f"{locator} çok uzun. İçeriği daha küçük parçalara bölün.")
+    inferred = infer_question_metadata(data) if kind == "question" else {}
+    data.update(inferred)
     split = key(fields.get("split", ""))
     return dict(
         id=uuid.uuid4().hex,
@@ -143,6 +145,7 @@ def record(row, kind, defaults, locator, raw, trigger=""):
         reviewer=None,
         editors=[],
         ai=None,
+        inferred_fields=sorted(inferred),
     )
 
 
@@ -363,12 +366,65 @@ def sections(text, kind):
     yield text[start:]
 
 
+# Conservative local suggestions: no external model, no invented curriculum codes.
+TOPIC_RULES = (
+    ("Matematik", "Geometri · Dikdörtgen", r"\bdikd[öo]rtgen\w*"),
+    ("Matematik", "Geometri · Üçgenler", r"\b[üu][çc]gen\w*"),
+    ("Matematik", "Geometri · Çember ve daire", r"\b(?:[çc]ember|daire|yar[ıi][çc]ap)\w*"),
+    ("Matematik", "Olasılık", r"\b(?:olas[ıi]l[ıi]k|ihtimal)\w*"),
+    ("Matematik", "Aritmetik ortalama", r"\b(?:aritmetik\s+ortalama|ortalamas[ıi])\w*"),
+    ("Matematik", "Fonksiyonlar", r"\bfonksiyon\w*|\bf\s*\(\s*x\s*\)"),
+    ("Matematik", "Yüzde problemleri", r"%\s*\d|\by[üu]zde\w*|\bindirim\w*"),
+    ("Matematik", "Oran ve orantı", r"\b(?:oran[ıi]?|orant[ıi])\b"),
+    ("Matematik", "Hareket problemleri", r"\b(?:km/saat|km/sa|h[ıi]zla|yolculuk|sabit\s+h[ıi]z)\b"),
+    ("Matematik", "Birinci dereceden denklemler", r"\bdenklem\w*|\b\d+\s*x\s*[+\-−=]"),
+    ("Matematik", "Üslü ifadeler", r"\b[üu]sl[üu]\w*|\b[üu]s(?:s[üu])?\b|[²³]"),
+    ("Matematik", "Köklü ifadeler", r"\bkarek[öo]k\w*|\bk[öo]kl[üu]\s+ifade|√"),
+    ("Matematik", "Kesirler", r"\bkesir\w*|\bpayda\w*"),
+    ("Matematik", "Kümeler", r"\bk[üu]me\w*|\bkesi[şs]im\w*"),
+    ("Türkçe", "Sözcükte anlam", r"\b(?:e[şs]\s+anlam|z[ıi]t\s+anlam|mecaz\s+anlam)\w*"),
+    ("Türkçe", "Paragraf", r"\b(?:paragraf|ana\s+d[üu][şs][üu]nce)\w*"),
+    ("Fizik", "Elektrik", r"\b(?:voltaj|elektrik\s+ak[ıi]m[ıi]|ohm)\w*"),
+    ("Kimya", "Atom ve periyodik sistem", r"\b(?:periyodik\s+tablo|atom\s+numaras[ıi]|proton)\w*"),
+    ("Biyoloji", "Hücre", r"\b(?:mitokondri|ribozom|h[üu]cre\s+zar[ıi])\w*"),
+)
+TOPIC_RULES = tuple((s, t, re.compile(p, re.I)) for s, t, p in TOPIC_RULES)
+
+
+def infer_question_metadata(data):
+    """Fill missing metadata only; ambiguous and unknown questions stay pending."""
+    if data.get("topic"):
+        return {}
+    question = data.get("question_text", "")
+    subject = data.get("subject", "")
+    hits = [(s, t) for s, t, pattern in TOPIC_RULES
+            if (not subject or key(subject) == key(s)) and pattern.search(question)]
+    if len(hits) != 1:
+        return {}
+    inferred_subject, topic = hits[0]
+    return {"topic": topic, **({"subject": inferred_subject} if not subject else {})}
+
+
+# Recognizable document furniture only. Full original is stored for review.
+QUESTION_HEADER = re.compile(
+    r"(?im)^[ \t]*(?:(?:TYT|AYT|LGS|DGS|KPSS)[ \t]+(?:Matematik|Türkçe|Fizik|Kimya|Biyoloji)[ \t]*"
+    r"|(?:Çözümlü[ \t]+)?Çalışma[ \t]+k[âa]ğıdı[^\r\n?]*"
+    r"|Kaynak(?:[ \t]+referansı)?[ \t]*:[^\r\n?]*"
+    r"|Sayfa[ \t]+\d+(?:[ \t]*/[ \t]*\d+)?)[ \t]*$"
+)
+
+
 def blocks(text, kind):
     for part in sections(text, kind):
         if not part.strip():
             continue
         if len(part) > 48000:
             raise ValueError("Kayıt çok uzun. İçeriği daha küçük parçalara bölün.")
+        original = part
+        if kind == "question":
+            part = QUESTION_HEADER.sub("", part).strip()
+            if not part:
+                continue
         fields = {}
         if kind == "text":
             fields["text"] = part
@@ -402,7 +458,11 @@ def blocks(text, kind):
                         q[: choices.start()].rstrip(),
                         q[choices.start() :],
                     )
-        yield fields, part
+        if kind == "question":
+            field = "soru" if "soru" in fields else "question_text"
+            if field in fields:
+                fields[field] = re.sub(r"(?i)^[ \t]*soru[ \t]+\d+[ \t]*[.)-][ \t]*", "", fields[field])
+        yield fields, original
 
 
 def parse(name, blob, kind, defaults):
