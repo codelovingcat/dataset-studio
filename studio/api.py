@@ -14,7 +14,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import assistance, ingest, package, templates
+from . import assistance, ingest, package, templates, custom_schema
 from .cloud import Cloud, identifier
 from .db import Store, check_password, now, password, sha, uid
 from .quality import LABELS, bind_split, inspect, lock_keys, overview
@@ -150,6 +150,11 @@ class DraftUpdate(Version):
     confirm: bool = False
     source_type: str = Field("unknown", max_length=30)
     permission_basis: str = Field("", max_length=500)
+
+
+class SchemaCompile(BaseModel):
+    definition: dict
+    records: list[dict] = Field(min_length=1, max_length=3000)
 
 
 class Decision(Version):
@@ -467,6 +472,14 @@ def create_app(root=None):
     def preparation_prompt(kind: str, user=allow(READER)):
         require(kind in ingest.KINDS, "Tür geçersiz.")
         return {"version": templates.VERSION, "prompt": templates.prompt(kind)}
+
+    @app.get("/api/schema/presets")
+    def schema_presets(user=allow(OWNER)):
+        return custom_schema.presets()
+
+    @app.post("/api/schema/compile")
+    def schema_compile(body: SchemaCompile, user=allow(OWNER)):
+        return custom_schema.compile_records(body.definition, body.records)
 
     @app.post("/api/datasets")
     def upload(
