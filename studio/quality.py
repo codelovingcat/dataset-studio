@@ -9,6 +9,7 @@ from fractions import Fraction
 from validator import SPLITS, norm
 
 from .ingest import PII, SPEC
+from .curriculum_alignment import alignment
 
 REQUIRED = {
     "question": ("question_text", "correct_answer", "solution"),
@@ -108,6 +109,7 @@ def inspect(dataset):
         d = r["data"]
         err, warn = [], []
         r.update(number=i, errors=err, warnings=warn, split="", keys=[])
+        r["curriculum_alignment"] = alignment(d) if kind == "question" else []
         if r["state"] == "rejected":
             continue
         for k in ("subject", "topic", "language", "source_ref", *REQUIRED[kind]):
@@ -120,7 +122,7 @@ def inspect(dataset):
         if not r["rights"]:
             err.append("Kaynak kullanım izni doğrulanmadı")
         if r.get("inferred_fields"):
-            warn.append("Otomatik konu/ders önerisini kontrol edin")
+            warn.append("Otomatik alan önerilerini kontrol edin")
         if PII.search("\n".join(d.values())):
             err.append("Olası kişisel veri")
         if any("�" in v for v in d.values()):

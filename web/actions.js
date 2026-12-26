@@ -2,6 +2,8 @@
 const rightsText = 'Bu kaynakları seçtiğim amaçla (eğitim verisi dahil) kullanma iznim olduğunu doğruladım.';
 const sourceTypes = {unknown: 'Henüz doğrulanmadı', original: 'Kendi özgün içeriğim', synthetic: 'Sentetik / AI ile oluşturulmuş', open: 'Açık lisanslı', licensed: 'İzin alınmış'};
 const subjectOptions = ['Matematik','Türkçe','Fizik','Kimya','Biyoloji','Tarih','Coğrafya','Felsefe','İngilizce','Fen Bilimleri','Sosyal Bilgiler','Geometri'];
+const programOptions = {'': 'Belirtilmedi', 'Okul müfredatı': 'Okul müfredatı', TYT: 'TYT', AYT: 'AYT', LGS: 'LGS', DGS: 'DGS', KPSS: 'KPSS', YDT: 'YDT', ALES: 'ALES'};
+const datasetNameFromFile = name => String(name || '').replace(/\.[^.]+$/, '').slice(0, 140);
 const setUrl = (s) => 'datasets/' + active.id + '/' + s;
 const values = (form) => Object.fromEntries(new FormData(form));
 let proposed = {},
@@ -43,10 +45,10 @@ function uploader(append, file) {
       append
         ? `<p>${esc(active.title)} · ${cfg.kinds[active.kind]}</p>`
         : field(
-            'Veri seti adı',
+            'Veri seti adı (dosyadan otomatik, düzenlenebilir)',
             'title',
             '',
-            'maxlength="140" placeholder="Örn. TYT Matematik · Aralık"',
+            'maxlength="140" placeholder="Örn. 9. Sınıf Matematik - Karma Sorular"',
           ) + select('Veri türü / içerik biçimi', 'kind', cfg.kinds)
     }
     <small id="info"></small>
@@ -61,9 +63,10 @@ function uploader(append, file) {
     <div class="two">${field('Ders (karma testte boş bırak)', 'subject', '', 'list="subjectList" maxlength="150" placeholder="Otomatik · Matematik"')}${field('Ortak konu (isteğe bağlı)', 'topic', '', 'maxlength="250" placeholder="Boş = her soruyu ayrı tespit et"')}</div>
     <datalist id="subjectList">${subjectOptions.map(s => `<option value="${esc(s)}"></option>`).join('')}</datalist>
     <p id="autoTopicInfo">Karma testte ders ve konuyu boş bırak. Her soru ayrı değerlendirilir. Belirsiz kalanları “Konu eksik” sekmesinde inceleyebilirsin. Onay için soru, doğru cevap, çözüm, ders, konu ve kaynak izni gerekir. Dil Türkçe, kaynak dosya adı olarak başlar.</p>
+    <div class="two">${select('Hedef sınıf (biliniyorsa)', 'grade', {'': 'Belirtilmedi / karma', ...Object.fromEntries(Array.from({length:12},(_,i)=>[String(i+1),(i+1)+'. sınıf']))})}${select('Program / sınav türü', 'program', {...programOptions, '__other__': 'Diğer (belirt)'})}
+    </div><div id="customProgram" hidden>${field('Diğer program', 'program_custom', '', 'maxlength="80" disabled placeholder="Program adı"')}</div><small>Okul müfredatında kaynakta belirtilen hedef sınıfı seç. TYT/AYT/DGS/KPSS gibi sınavlarda kesin sınıf bilinmiyorsa boş bırak. Karma sınıflı dosyada kayıt bazlı sınıf bilgisi kullanılabilir.</small>
     <details id="advancedUpload"><summary>Gelişmiş bilgiler</summary>
-    ${field('Program / sınav', 'program', '', 'list="programList" maxlength="80" placeholder="TYT, AYT, LGS…"')}<datalist id="programList">${['TYT','AYT','LGS','DGS','KPSS','YDT'].map(s=>`<option value="${s}"></option>`).join('')}</datalist>
-    <div class="two" id="curr">${field('Sınıf', 'grade', '', 'maxlength="4" placeholder="9"')}${field('Müfredat sürümü', 'curriculum_version', '', 'maxlength="80" placeholder="2024"')}</div>
+    <div id="curr">${field('Müfredat sürümü', 'curriculum_version', '', 'maxlength="80" placeholder="2024"')}</div>
     </details><small>Belirttiğin ortak bilgiler yalnızca dosyadaki boş alanları tamamlar.</small>
     ${field('Kaynak referansı (ad veya bağlantı)', 'source', '', 'maxlength="500" placeholder="Boşsa dosya adı kullanılır"')}
     <small>Kaynak adı izin belgesi değildir. İzin beyanı dosyadaki tüm kayıtlar ve varsa ek cevap anahtarı içindir.</small>
@@ -74,6 +77,15 @@ function uploader(append, file) {
   );
   const form = $('#upload'),
     f = form.elements;
+  f.grade.value = '';
+  const changeProgram = () => {
+    const custom = f.program.value === '__other__';
+    $('#customProgram').hidden = !custom;
+    f.program_custom.disabled = !custom;
+    f.program_custom.required = custom;
+  };
+  f.program.onchange = changeProgram;
+  changeProgram();
   if (append) form.dataset.did = active.id;
   function change() {
     const k = append ? active.kind : f.kind.value;
@@ -88,9 +100,14 @@ function uploader(append, file) {
   if (!append) f.kind.onchange = change;
   f.source_type.onchange = () => { if (f.source_type.value === 'unknown') f.rights.checked = false; };
   if (!append) {
-    const nameFromFile = () => { if (!f.title.value.trim() && f.file.files[0]) f.title.value = f.file.files[0].name.replace(/\.[^.]+$/, '').slice(0, 140); };
+    let lastAutoTitle = '';
+    const nameFromFile = () => {
+      const name = datasetNameFromFile(f.file.files[0]?.name);
+      if (!f.title.value.trim() || f.title.value === lastAutoTitle) f.title.value = name;
+      lastAutoTitle = name;
+    };
     f.file.addEventListener('change', nameFromFile);
-    if (file) f.title.value = file.name.replace(/\.[^.]+$/, '').slice(0, 140);
+    if (file) { lastAutoTitle = datasetNameFromFile(file.name); f.title.value = lastAutoTitle; }
   }
   if (file) {
     const dt = new DataTransfer();
@@ -149,9 +166,10 @@ function editRow(id) {
     </section><section class="cleaned"><h3>Yapılandırılmış kayıt</h3>
     ${notes(r.errors, 'red')}${notes(r.warnings, 'amber')}
     ${r.inferred_fields?.length ? `<p>${badge('Otomatik öneri', 'purple')} ${esc(r.inferred_fields.map(k => cfg.labels[k]).join(', '))} · İnsan kontrolü gerekli.</p>` : ''}
+    ${active.kind === 'question' ? `<section class="panel"><h4>Müfredat eşleşmesi (öneri)</h4><p>Hedef sınıf: ${esc(r.data.grade ? r.data.grade + '. sınıf' : 'Belirtilmedi')}. Bu bilgi, konunun öğretildiği sınıftan farklı olabilir.</p>${(r.curriculum_alignment || []).length ? r.curriculum_alignment.map(a => `<p>${esc(a.grade)}. sınıf · ${esc(a.theme)} · ${esc(a.outcome_code)} · ${esc(a.curriculum_version)}<br>${['https://tymm.meb.gov.tr/ortaokul-matematik-dersi/unite/457','https://tymm.meb.gov.tr/ortaokul-matematik-dersi/unite/451'].includes(a.source_url) ? `<a href="${esc(a.source_url)}" target="_blank" rel="noopener noreferrer">MEB resmî kaynağı</a>` : ''}</p>`).join('') : '<p>Doğrulanmış katalogda eşleşme bulunamadı. Sınıf veya kazanım kodu tahmin edilmedi.</p>'}</section>` : ''}
     <form id="edit">
-      ${mainFields.map(input).join('')}<div class="two">${['subject', 'topic', 'language', 'source_ref'].map(input).join('')}</div>
-      <details ${active.kind === 'curriculum' ? 'open' : ''}><summary>Gelişmiş bilgiler</summary><div class="two">${['grade', 'curriculum_version', 'outcome_code', 'program', 'exam_year', 'difficulty', 'source_id', 'family'].map(input).join('')}
+      ${mainFields.map(input).join('')}<div class="two">${['subject', 'topic', 'grade', 'program', 'language', 'source_ref'].map(input).join('')}</div>
+      <details ${active.kind === 'curriculum' ? 'open' : ''}><summary>Gelişmiş bilgiler</summary><div class="two">${['curriculum_version', 'outcome_code', 'exam_year', 'difficulty', 'source_id', 'family'].map(input).join('')}
       ${select('Veri bölümü', 'split', { '': 'Otomatik', ...sections })}</div></details>
       ${active.kind === 'question' ? '<small>Gelişmiş alanlar isteğe bağlıdır. Kaynak kayıt kodu yalnızca ayrı cevap anahtarını eşlerken gerekir. Aynı sorunun farklı biçimlerini tek bölümde tutmak için aynı varyant grubunu kullan.</small>' : ''}
       ${r.source_type ? `<p>Kaynak türü: ${esc(sourceTypes[r.source_type] || r.source_type)}${r.permission_basis ? ' · ' + esc(r.permission_basis) : ''}</p>` : ''}
@@ -385,6 +403,8 @@ async function action(el) {
       return downloadSchemaPart(true);
     case 'schemaRowsDownload':
       return downloadSchemaPart(false);
+    case 'topicBatch':
+      return topicBatchDialog();
     case 'inferTopics': {
       const result = await api(setUrl('infer-topics'), { revision: active.revision });
       return refresh(result.changed + ' kayıt otomatik tamamlandı · ' + result.missing + ' kayıt konu incelemesi bekliyor.');
@@ -538,6 +558,12 @@ async function send(form) {
       if (obj.paste.trim() && obj.file.size) throw Error('Tek bir dosya veya metin seç.');
       if (obj.paste.trim()) data.set('file', new File([obj.paste], 'metin.txt', { type: 'text/plain' }));
       data.delete('paste');
+      if (obj.program === '__other__') {
+        const custom = String(obj.program_custom || '').trim();
+        if (!custom) throw Error('Program adını belirt.');
+        data.set('program', custom);
+      }
+      data.delete('program_custom');
       if (!obj.answer_key?.size) data.delete('answer_key');
       if (!data.get('file').size) throw Error('Dosya seç veya metin yapıştır.');
       if (form.dataset.did) {
@@ -553,6 +579,12 @@ async function send(form) {
       const result = await api(setUrl('source-rights'), { revision: active.revision, source_id: obj.source_id, source_type: obj.source_type, permission_basis: obj.permission_basis, confirm:true });
       return refresh(result.changed + ' kaydın kaynak izni kaydedildi.');
     }
+    case 'topicExport':
+      return exportTopicBatch(form);
+    case 'topicImport':
+      return previewTopicBatch(form);
+    case 'topicApply':
+      return applyTopicBatch(form);
     case 'schemaCompile':
       return compileCustomSchema(form);
     case 'requestBatch':

@@ -15,6 +15,8 @@ from threading import Lock
 
 from validator import norm
 
+from .curriculum_alignment import grade_from_heading
+
 LIMIT = 15 * 1024 * 1024
 MAX_UNPACKED = 48_000_000
 MAX_MEMBERS = 2000
@@ -122,6 +124,8 @@ def record(row, kind, defaults, locator, raw, trigger=""):
             candidates = [v for v in candidates if v and key(v) not in ("karma", "otomatik")]
         data[field] = clean(candidates[0] if candidates else "", field)
     data["language"] = data["language"] or "tr"
+    # Explicit structured grade labels such as "6. sınıf" normalize to 6.
+    data["grade"] = grade_from_heading(data["grade"]) if re.fullmatch(r"(?i)(?:1[0-2]|[1-9])\s*\.?\s*s[ıi]n[ıi]f", data["grade"]) else data["grade"]
     if kind == "question" and not data["options"]:
         data["options"] = "\n".join(f"{s.upper()}) {fields[s]}" for s in "abcde" if fields.get(s))
     if kind == "instruction" and isinstance(row.get("messages"), list):
@@ -331,7 +335,7 @@ def pages(blob, ext):
         raise ValueError("Bu dosya uzantısı desteklenmiyor.")
 
 
-QUESTION = r"(?im)^[ \t]*(?:(?:soru|question)[ \t]*(?:\d+[ \t]*)?[:：.)-]|\d{1,4}[.)][ \t]+)"
+QUESTION = r"(?im)^[ \t]*(?:(?:soru|question)[ \t]*(?:\d+[ \t]*)?[:：.)-]|\d{1,4}[.)](?![ \t]+s[ıi]n[ıi]f\b)[ \t]+)"
 LABELED_QUESTION = r"(?im)^[ \t]*soru[ \t]*(?:\d+[ \t]*)?[:：]"
 MARK = re.compile(
     r"(?im)^[ \t]*(ders|konu|sınıf|soru(?:[ \t]*\d+)?|cevap|doğru cevap|çözüm|ipucu|kazanım|öğrenme çıktısı|yanıt|talimat|tercih edilen|reddedilen)[ \t]*[:：][ \t]?"
@@ -452,6 +456,7 @@ def infer_question_metadata(data):
 # Recognizable document furniture only. Full original is stored for review.
 QUESTION_HEADER = re.compile(
     r"(?im)^[ \t]*(?:(?:TYT|AYT|LGS|DGS|KPSS)[ \t]+(?:Matematik|Türkçe|Fizik|Kimya|Biyoloji)[ \t]*"
+    r"|(?:1[0-2]|[1-9])\.?[ \t]+s[ıi]n[ıi]f[ \t]+(?:Matematik|Türkçe|Fizik|Kimya|Biyoloji|Geometri|Fen Bilimleri)"
     r"|(?:Çözümlü[ \t]+)?Çalışma[ \t]+k[âa]ğıdı[^\r\n?]*"
     r"|Kaynak(?:[ \t]+referansı)?[ \t]*:[^\r\n?]*"
     r"|Sayfa[ \t]+\d+(?:[ \t]*/[ \t]*\d+)?)[ \t]*\r?$"
@@ -565,12 +570,18 @@ def parse(name, blob, kind, defaults):
         raise ValueError("Türü kontrol edin. Dosya boş olmamalı ve 15 MB sınırını aşmamalı.")
     results, size = [], 0
 
-    def add(row, loc, raw, method=""):
+    def add(row, loc, raw, method="", page_grade=""):
         nonlocal size
         size += len(raw)
         if len(results) >= MAX_ROWS or size > MAX_CHARS:
             raise ValueError("Tek yüklemede en fazla 3.000 kayıt ve 2 milyon karakter işlenebilir.")
-        results.append(record(row, kind, defaults, loc, raw, method))
+        item = record(row, kind, defaults, loc, raw, method)
+        if kind == "question" and not item["data"]["grade"]:
+            grade = page_grade or grade_from_heading(Path(name).stem.replace("_", " ").replace("-", " "))
+            if grade:
+                item["data"]["grade"] = grade
+                item["inferred_fields"] = sorted(set(item["inferred_fields"]) | {"grade"})
+        results.append(item)
 
     try:
         if ext in ("csv", "tsv", "json", "jsonl", "xlsx"):
@@ -578,8 +589,11 @@ def parse(name, blob, kind, defaults):
                 add(row, loc, json.dumps(row, ensure_ascii=False, default=str))
         else:
             for text, loc, method in pages(blob, ext):
+                # Only a recognized explicit heading is a page-wide grade hint.
+                first = next((line.strip() for line in text.splitlines() if line.strip()), "")
+                page_grade = grade_from_heading(first) if QUESTION_HEADER.fullmatch(first) else ""
                 for i, (fields, raw) in enumerate(blocks(text, kind), 1):
-                    add(fields, f"{loc} · {i}", raw, method)
+                    add(fields, f"{loc} · {i}", raw, method, page_grade)
     except UnicodeDecodeError as exc:
         raise ValueError("Lütfen metni UTF-8 olarak kaydedin.") from exc
     except json.JSONDecodeError as exc:

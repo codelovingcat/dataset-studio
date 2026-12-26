@@ -14,7 +14,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import assistance, ingest, package, templates, custom_schema
+from . import assistance, ingest, package, templates, topic_batch, custom_schema
 from .cloud import Cloud, identifier
 from .db import Store, check_password, now, password, sha, uid
 from .quality import LABELS, bind_split, inspect, lock_keys, overview
@@ -65,7 +65,7 @@ def serialized(d):
     if d.get("archived"):
         d["summary"]["archived"] = True
     rows = [
-        {k: v for k, v in r.items() if k not in {"errors", "warnings", "number", "keys", "split"}}
+        {k: v for k, v in r.items() if k not in {"errors", "warnings", "number", "keys", "split", "curriculum_alignment"}}
         for r in d["rows"]
     ]
     body = dump({"rows": rows, "locks": d["locks"], "lock_version": d.get("lock_version", 0),
@@ -150,6 +150,22 @@ class DraftUpdate(Version):
     confirm: bool = False
     source_type: str = Field("unknown", max_length=30)
     permission_basis: str = Field("", max_length=500)
+
+
+class TopicExport(Version):
+    confirm: bool = False
+
+
+class TopicSuggestion(BaseModel):
+    id: str = Field(min_length=1, max_length=100)
+    topic_id: str = Field("", max_length=250)
+
+
+class TopicImport(Version):
+    dataset_id: str = Field(min_length=1, max_length=100)
+    catalog_version: str = Field(min_length=1, max_length=80)
+    suggestions: list[TopicSuggestion] = Field(max_length=3000)
+    confirm: bool = False
 
 
 class SchemaCompile(BaseModel):
@@ -757,6 +773,48 @@ def create_app(root=None):
                     db.audit(user, "Konu önerileri tamamlandı", str(changed), did)
             missing = sum(r["state"] == "pending" and not r["data"]["topic"].strip() for r in d["rows"])
         return {"changed": changed, "missing": missing}
+
+    @app.post("/api/datasets/{did}/topic-batch")
+    def export_topic_batch(did: str, body: TopicExport, user=allow(WRITER)):
+        require(body.confirm, "Dışarı aktarma ve kaynak paylaşım iznini doğrulayın.")
+        with unit() as db:
+            d = read_set(db, user, did, body.revision)
+            require(d["kind"] == "question", "Konu sınıflandırma soru setleri içindir.")
+            return topic_batch.export(d)
+
+    @app.post("/api/datasets/{did}/topic-batch/preview")
+    def preview_topic_batch(did: str, body: TopicImport, user=allow(WRITER)):
+        require(body.dataset_id == did, "Öneri dosyası farklı veri setine ait.")
+        with unit() as db:
+            d = read_set(db, user, did, body.revision)
+            require(d["kind"] == "question", "Konu sınıflandırma soru setleri içindir.")
+            changes = topic_batch.validate(d, body.catalog_version, [s.model_dump() for s in body.suggestions])
+            return {"changes": [{"id": row["id"], "number": row["number"],
+                                 "question": row["data"]["question_text"][:240],
+                                 **patch} for row, patch in changes]}
+
+    @app.post("/api/datasets/{did}/topic-batch/apply")
+    def apply_topic_batch(did: str, body: TopicImport, user=allow(WRITER)):
+        require(body.confirm and body.dataset_id == did, "İnceleme onayı ve doğru veri seti gerekli.")
+        with unit(True) as db:
+            d = read_set(db, user, did, body.revision)
+            require(d["kind"] == "question", "Konu sınıflandırma soru setleri içindir.")
+            changes = topic_batch.validate(d, body.catalog_version, [s.model_dump() for s in body.suggestions])
+            require(changes, "Uygulanabilir öneri yok.")
+            for row, patch in changes:
+                row["data"].update(patch)
+                row["inferred_fields"] = sorted(set(row.get("inferred_fields", ())) | set(patch))
+                row["topic_catalog_version"] = topic_batch.VERSION
+                row.pop("self_checked", None)
+                if user["id"] not in row["editors"]:
+                    row["editors"].append(user["id"])
+            detail = f"{topic_batch.VERSION} · {len(changes)} kayıt"
+            if cloud:
+                cloud.save(user, d, "edit", "Toplu konu önerileri · " + detail)
+            else:
+                save(db, d)
+                db.audit(user, "Toplu konu önerileri", detail, did)
+        return {"changed": len(changes)}
 
     @app.post("/api/datasets/{did}/source-rights")
     def source_rights(did: str, body: DraftUpdate, user=allow(WRITER)):
