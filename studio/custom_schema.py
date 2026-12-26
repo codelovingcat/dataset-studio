@@ -163,3 +163,59 @@ def compile_records(definition, records):
                             separators=(",", ":")).encode()).hexdigest()
     return {"schema": schema, "schema_sha256": digest, "kind": schema["kind"],
             "rows": result, "status": "draft"}
+
+
+def _field(key, label, *, kind="text", required=True, description="", choices=None):
+    result = dict(key=key, label=label, type=kind, required=required, description=description)
+    if choices is not None:
+        result["choices"] = choices
+    return result
+
+
+def presets():
+    common = [
+        _field("subject", "Ders"), _field("topic", "Konu"), _field("language", "Dil"),
+        _field("source_ref", "Gerçek kaynak veya sentetik kaynak etiketi"),
+        _field("goal", "Öğrenme hedefi"),
+        _field("context", "Anonim öğrenci bağlamı"),
+        _field("student_response", "Öğrenci yanıtı / yanılgısı"),
+        _field("strategy", "Öğretim stratejisi", kind="enum",
+               choices=["hint", "adaptation", "diagnosis", "guided_reasoning"]),
+        _field("teacher_task", "Öğretmene verilen talimat"),
+    ]
+    base = {"subject": "Matematik", "topic": "Kesirler", "language": "tr",
+            "source_ref": "Sentetik pedagojik örnek", "goal": "Payda eşitlemeyi anlamak",
+            "context": "Anonim, kesir toplama pratiği yapan öğrenci.",
+            "student_response": "1/2 + 1/3 = 2/5 olduğunu düşünüyorum.",
+            "strategy": "guided_reasoning",
+            "teacher_task": "Öğrencinin yanılgısını doğrudan sonuç vermeden ele al."}
+    mapping = {key: key for key in ("subject", "topic", "language", "source_ref")}
+    context_fields = ["goal", "context", "student_response", "strategy"]
+    dialogue = {
+        "id": "teacher_intervention", "version": 1, "label": "Öğretici müdahale / tek turlu SFT",
+        "kind": "instruction",
+        "fields": common + [
+            _field("teacher_response", "Doğrulanmış öğretmen yanıtı ve takip adımı"),
+        ],
+        "mapping": {**mapping, "prompt": "teacher_task", "input": context_fields,
+                    "completion": "teacher_response"},
+    }
+    preference = {
+        "id": "teacher_preference", "version": 1, "label": "Pedagojik tercih / DPO",
+        "kind": "preference",
+        "fields": common + [
+            _field("rubric", "Tercih ölçütü"),
+            _field("chosen", "İnsan tarafından tercih edilen yanıt"),
+            _field("rejected", "İnsan tarafından daha az uygun bulunan yanıt"),
+        ],
+        "mapping": {**mapping, "prompt": ["teacher_task", *context_fields, "rubric"],
+                    "chosen": "chosen", "rejected": "rejected"},
+    }
+    return [
+        {"definition": normalized_schema(dialogue), "records": [{**base,
+            "teacher_response": "İki kesri aynı büyüklükte parçalara ayırmayı deneyelim. 2 ve 3 için ortak payda hangisi olabilir? Sonraki adımda kesirleri o paydayla yeniden yaz."}]},
+        {"definition": normalized_schema(preference), "records": [{**base,
+            "rubric": "Yanılgıyı görünür kıl; öğrencinin kendisi çözüm üretmesini destekle.",
+            "chosen": "Yarım ve üçte bir farklı büyüklükte parçalar. İkisini aynı sayıda eşit parçaya nasıl dönüştürebiliriz?",
+            "rejected": "Yanlış. Cevap 5/6. Bunu ezberle."}]},
+    ]
