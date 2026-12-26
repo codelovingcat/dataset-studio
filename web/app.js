@@ -258,11 +258,11 @@ function home() {
         ? 'Düzeltme ve akademik onay bekleyen kayıtları incele.'
         : 'Kaynaklarını düzenle, kontrol et ve eğitim paketine dönüştür.',
       write && !rev
-        ? btn('guide', 'Şablonlar ve promptlar', 'book') + btn('demo', 'Örnekle dene', 'flask') + btn('upload', 'Yeni veri seti', 'plus', 'primary')
+        ? (owner ? btn('archivedDrafts', 'Arşiv', 'folder') : '') + btn('guide', 'Şablonlar ve promptlar', 'book') + btn('demo', 'Örnekle dene', 'flask') + btn('upload', 'Yeni veri seti', 'plus', 'primary')
         : '',
     ) +
     (!rev && write
-      ? `<button type="button" class="drop" data-act="upload">${art}<div><h2>Dosyanı buraya bırak</h2>
+      ? `<button type="button" class="drop" data-act="upload">${art}<div><h2>Ham veri dosyanı buraya yükle</h2>
     <p>veya <span>bilgisayarından seç</span></p><small>PDF, Word, Excel, CSV, JSON, JSONL, metin ve görsel · En fazla 15 MB</small></div>${icon('upload', 24)}</button>`
       : '') +
     (sets.length
@@ -346,8 +346,11 @@ function detail() {
         ' kaynak · ' +
         cfg.formats[d.kind].join(' / ').toUpperCase(),
       link('/api/datasets/' + d.id + '/sheet', 'İnceleme CSV') +
+        (write && d.kind === 'question' && d.rows.some(r => r.state === 'pending' && !r.data.topic) ? btn('inferTopics', 'Konuları otomatik tamamla', 'ai') : '') +
+        (write && d.rows.some(r => r.state === 'pending' && !r.rights) ? btn('sourceRights', 'Toplu kaynak izni', 'shield') : '') +
         (write && cfg.ai ? btn('bulk', 'AI ile tamamla', 'ai') : '') +
         (write ? btn('append', 'Dosya ekle', 'plus') : '') +
+        (owner && !(sets.find(s => s.id === d.id)?.versions) && !d.rows.some(r => r.state === 'approved') ? btn('archiveDraft', 'Taslağı sil', 'x', 'deny') : '') +
         (owner ? btn('release', 'Sürüm oluştur', 'package', 'primary') : ''),
     ) +
     `<section class="panel summary"><div class="row">${mark('shield')}<div class="grow"><h3>${st.approved} / ${st.total - st.rejected} kayıt onaylandı</h3>
@@ -363,7 +366,7 @@ function detail() {
      ['', 'Tümü', st.total],
      ['issues', 'Hatalı', st.issues],
      ['warnings', 'Uyarı', st.warnings],
-     ['pending', 'Bekleyen', st.pending],
+     ['pending', 'Onay bekleyen', st.pending],
      ['approved', 'Onaylı', st.approved],
      ['rejected', 'Reddedilen', st.rejected],
    ]
@@ -387,7 +390,11 @@ function drawRows() {
           ? r.errors.length
           : filter === 'warnings'
             ? r.warnings.length
-            : r.state === filter)) &&
+            : filter === 'pending'
+              ? r.state === 'pending' && !r.errors.length
+              : filter === 'approved'
+                ? r.state === 'approved' && !r.errors.length
+                : r.state === filter)) &&
       (!search ||
         Object.values(r.data)
           .join(' ')
@@ -405,12 +412,12 @@ function drawRows() {
               ? badge('Reddedildi')
               : r.state === 'approved'
                 ? badge('Onaylı', 'green')
-                : badge('Bekliyor', 'amber');
+                : badge(r.self_checked ? 'Öz kontrol yapıldı · Onay bekliyor' : 'Onay bekliyor', 'amber');
           return [
             r.number,
             `<button class="textbtn" data-act="open" data-id="${r.id}"><b>${esc(r.data[firstField[active.kind]] || 'Boş kayıt')}</b></button>
     <small class="clamp ${r.errors.length ? 'danger' : ''}">${esc(r.errors[0] || r.warnings[0] || r.note || r.location)}</small>`,
-            `${esc(r.data.subject || '—')}<small>${esc(r.data.topic || '—')}</small>`,
+            `${esc(r.data.subject || '—')}<small>${esc(r.data.topic || '—')}</small>${r.inferred_fields?.length ? badge('Otomatik öneri', 'purple') : ''}`,
             sections[r.split] || '—',
             status,
             btn('open', '', 'next', 'iconbtn', 'aria-label="Kaydı aç" data-id="' + r.id + '"'),
