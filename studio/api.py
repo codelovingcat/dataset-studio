@@ -1,5 +1,3 @@
-import csv
-import io
 import json
 import os
 import secrets
@@ -16,7 +14,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import assistance, ingest, package
+from . import assistance, ingest, package, templates
 from .cloud import Cloud, identifier
 from .db import Store, check_password, now, password, sha, uid
 from .quality import LABELS, bind_split, inspect, lock_keys, overview
@@ -430,11 +428,17 @@ def create_app(root=None):
         return data
 
     @app.get("/api/template/{kind}")
-    def template(kind: str, user=allow(READER)):
+    def template(kind: str, format: str = "csv", user=allow(READER)):
         require(kind in ingest.KINDS, "Tür geçersiz.")
-        buf = io.StringIO()
-        csv.writer(buf, delimiter=";").writerow([*ingest.SPEC[kind], *ingest.COMMON, "split"])
-        return as_file(buf.getvalue().encode("utf-8-sig"), kind + ".csv", "text/csv")
+        require(format in ("csv", "csv-example", "jsonl"), "Geçersiz şablon biçimi.")
+        content, ext, media = templates.download(kind, format)
+        suffix = "-example" if format != "csv" else ""
+        return as_file(content, kind + suffix + "." + ext, media)
+
+    @app.get("/api/template/{kind}/prompt")
+    def preparation_prompt(kind: str, user=allow(READER)):
+        require(kind in ingest.KINDS, "Tür geçersiz.")
+        return {"version": templates.VERSION, "prompt": templates.prompt(kind)}
 
     @app.post("/api/datasets")
     def upload(

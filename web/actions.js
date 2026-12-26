@@ -4,6 +4,25 @@ const setUrl = (s) => 'datasets/' + active.id + '/' + s;
 const values = (form) => Object.fromEntries(new FormData(form));
 let proposed = {},
   edited = false;
+const preparationSteps = `<ol class="prepareSteps">
+  <li>İçerik türüne uygun CSV veya JSONL şablonunu indir.</li>
+  <li>Ham kaynak dosyanı ve şablonu kullandığın yapay zekâya birlikte ekle.</li>
+  <li>Hazır promptu kopyala, yapay zekâya yapıştır ve veri dosyasını oluşturmasını iste.</li>
+  <li>Oluşturulan dosyayı indirip Dataset Studio'ya aynı içerik türüyle geri yükle.</li>
+  <li>Asıl kaynağı inceleyene ulaştır. Kayıtlar kalite kontrolü ve bağımsız onaydan sonra sürümlenir.</li>
+</ol><p>Şablonu elle doldurman veya burada bir AI API ayarlaman gerekmez. Örnek satırlar sentetiktir; eğitim verisine katma. Kişisel veri veya kullanım izni olmayan belgeleri harici servise gönderme.</p>`;
+function preparationTools(kind) {
+  const path = '/api/template/' + encodeURIComponent(kind);
+  return `<section class="preparationTools">
+    <div class="actions">${link(path, 'CSV şablonu')}${link(path + '?format=jsonl', 'JSONL şablonu')}${link(path + '?format=csv-example', 'CSV örneği')}</div>
+    ${btn('showPrompt', 'Hazır promptu göster', 'book', '', 'data-key="' + esc(kind) + '"')}
+    <div class="preparedPrompt" hidden>
+      <p class="promptVersion"></p>
+      <label>Hazır veri hazırlama promptu<textarea rows="9" readonly aria-label="Hazır veri hazırlama promptu"></textarea></label>
+      ${btn('copyPrompt', 'Promptu kopyala', 'copy')}
+    </div>
+  </section>`;
+}
 function uploader(append, file) {
   dialog(
     append ? 'Dosya ekle' : 'Yeni veri seti',
@@ -18,7 +37,10 @@ function uploader(append, file) {
             'maxlength="140" placeholder="Örn. TYT Matematik · Aralık"',
           ) + select('İçerik türü', 'kind', cfg.kinds)
     }
-    <div class="row"><small id="info"></small><div class="grow"></div><a download id="template">CSV şablonu indir</a></div>
+    <small id="info"></small>
+    <details open class="preparationHelp"><summary>Şablon ve hazır prompt ile veri hazırla</summary>
+    ${preparationSteps}<div id="preparationTools"></div></details>
+    <p>Alternatif: Hazır şablon kullanmadan doğrudan ham dosyanı aşağıdan yükleyebilirsin.</p>
     <label class="file">Kaynak dosya<input name="file" type="file" accept=".pdf,.docx,.xlsx,.json,.jsonl,.csv,.tsv,.txt,.md,.jpg,.jpeg,.png,.webp"></label>
     <details id="keyupload"><summary>Ayrı cevap anahtarı ekle</summary>
     <p>Her iki tabloda da aynı benzersiz question_id olmalı. Anahtarda correct_answer ve varsa solution sütunlarını kullan. İki dosya toplam 15 MB olabilir.</p>
@@ -36,7 +58,7 @@ function uploader(append, file) {
   if (append) form.dataset.did = active.id;
   function change() {
     const k = append ? active.kind : f.kind.value;
-    $('#template').href = '/api/template/' + k;
+    $('#preparationTools').innerHTML = preparationTools(k);
     $('#keyupload').hidden = k !== 'question';
     f.answer_key.disabled = k !== 'question';
     $('#info').textContent = kindText[k];
@@ -215,14 +237,10 @@ function guide() {
   dialog(
     'Hızlı başlangıç',
     `<div class="steps">
-    <h3>1. Bir dosyayla başla</h3><p>Şablonu doldur veya bir belge yükle. Soru metninde her soruyu “Soru”, “Cevap” ve “Çözüm” başlıklarıyla iki nokta kullanarak ayrı satırlarda yaz. Tarama için Tesseract gerekir.</p>
-    <div class="actions">${
-      read
-        ? Object.entries(cfg.kinds)
-            .map(([k, v]) => link('/api/template/' + k, v))
-            .join('')
-        : ''
-    }</div>
+    <h3>1. Bir dosyayla başla</h3><p>Ham belgeyi doğrudan yükleyebilir veya aşağıdaki ortak veri hazırlama yöntemini kullanabilirsin.</p>
+    ${read ? preparationSteps + Object.entries(cfg.kinds).map(([k, v]) =>
+      `<details class="preparationHelp"><summary>${esc(v)}</summary>${preparationTools(k)}</details>`).join('') : ''}
+    <p>Ham soru metninde “Soru”, “Cevap” ve “Çözüm” başlıkları kullanabilirsin. Tarama için Tesseract gerekir.</p>
     <h3>2. Taslakları kontrol et</h3><p>Başlık, seçenek, formül ve sayfa sonlarını asıl belgeyle karşılaştır. Hatalı kayıtları düzelt. Birden fazla belgeyi aynı sette toplayarak ortak tekrar kontrolü yap.</p>
     <h3>3. Akademik onay al</h3><p>Yönetici ekip davetleri oluşturur. İnceleyen kendi hesabıyla aynı sunucuda oturum açar. Her düzenleme önceki onayı kaldırır.</p>
     <h3>4. Sürümü indir</h3><p>Yönetici sürümü oluşturur. AI mühendisi ZIP’i indirir, istediği ortamda eğitir ve sonucu Deneyler sayfasına kaydeder.</p></div>`,
@@ -247,6 +265,29 @@ async function action(el) {
       return modal.close();
     case 'guide':
       return guide();
+    case 'showPrompt': {
+      const panel = el.closest('.preparationTools');
+      const result = await api('template/' + encodeURIComponent(key) + '/prompt');
+      if (!panel.isConnected) return;
+      const box = $('.preparedPrompt', panel);
+      $('.promptVersion', box).textContent = 'Prompt sürümü: ' + result.version;
+      $('textarea', box).value = result.prompt;
+      box.hidden = false;
+      return;
+    }
+    case 'copyPrompt': {
+      const input = $('textarea', el.closest('.preparedPrompt'));
+      if (!input.value) return;
+      try {
+        await navigator.clipboard.writeText(input.value);
+        notice('Prompt kopyalandı.');
+      } catch {
+        input.focus();
+        input.select();
+        notice('Prompt seçildi. Cihazının kopyalama komutunu kullan.');
+      }
+      return;
+    }
     case 'demo': {
       const data = new FormData();
       data.set('demo', 'true');
