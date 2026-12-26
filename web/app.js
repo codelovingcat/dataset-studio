@@ -1,0 +1,423 @@
+'use strict';
+let cfg, me, owner, write, read, review, engineer;
+let sets = [],
+  releases = [],
+  members = [],
+  active,
+  area,
+  filter = '',
+  search = '',
+  page = 0,
+  current,
+  aiUsed = false;
+const labels = {
+  sets: 'Veri setleri',
+  review: 'İnceleme',
+  releases: 'Sürümler',
+  runs: 'Deneyler',
+  team: 'Ekip',
+  audit: 'İşlem geçmişi',
+  connect: 'Bağlantılar',
+};
+const sections = { train: 'Eğitim', validation: 'Doğrulama', test: 'Test' };
+const firstField = {
+  question: 'question_text',
+  instruction: 'prompt',
+  preference: 'prompt',
+  curriculum: 'learning_outcome',
+  text: 'text',
+};
+const kindText = {
+  question: 'Soru, seçenekler, doğru cevap ve çözüm',
+  curriculum: 'Sınıf, program, konu ve öğrenme çıktısı',
+  instruction: 'Talimat, ek bağlam ve örnek yanıt',
+  preference: 'Aynı talimat için iki yanıt',
+  text: 'Temiz metin ve kaynak bilgisi',
+};
+const findName = (id) => members.find((m) => m.id === id)?.name || '—';
+const sum = (key) => sets.reduce((n, s) => n + s.summary[key], 0);
+const actionbar = (html) => `<div class="actions bottom">${html}</div>`;
+
+function signin(join) {
+  const first = cfg.initial;
+  shell.innerHTML = `<main class="welcome"><div class="welcomeLeft">${brand}
+    <div class="welcomeIntro"><div class="welcomeArt">${art}</div>
+      <h1>Ham veriden<br><span>eğitim setine.</span></h1>
+      <p>Belgeleri yapılandır, hataları düzelt ve ekibinle doğruladığın veriyi sürümle.</p>
+    </div><div class="smallInfo">${icon('shield')} ${cfg.postgres ? 'PostgreSQL çalışma alanı' : 'Verilerin bu bilgisayarda saklanır'}</div></div>
+    <section class="signin"><form id="auth" data-mode="${join ? 'join' : 'login'}">
+    <div class="mobileLogo">${brand}</div>
+    <h1>${first ? 'Çalışma alanını kur' : join ? 'Ekibe katıl' : 'Tekrar merhaba'}</h1>
+    <p>${first ? 'İlk hesabınla veri setlerini ve ekip erişimini yönetebilirsin.' : join ? 'Yöneticinden aldığın tek kullanımlık davet kodunu gir.' : 'Dataset Studio hesabınla giriş yap.'}</p>
+    ${join ? field('Ad soyad', 'name', '', 'required maxlength="80" autocomplete="name"') : ''}
+    ${field('Kullanıcı adı', 'login', '', 'required minlength="3" maxlength="100" autocomplete="username"')}
+    ${field('Parola', 'password', '', `required type="password" minlength="10" maxlength="200" placeholder="En az 10 karakter" autocomplete="${join ? 'new' : 'current'}-password"`)}
+    ${join && (!first || cfg.protected) ? field(first ? 'Kurulum kodu' : 'Davet kodu', 'invite', '', 'required') : ''}
+    ${submit(first ? 'Çalışma alanını oluştur' : join ? 'Hesap oluştur' : 'Giriş yap')}
+    <div class="errorline" role="alert"></div>
+    ${first ? '' : btn(join ? 'login' : 'join', join ? 'Hesabım var' : 'Davet koduyla katıl', '', 'ghost')}
+    </form></section></main>`;
+}
+async function init() {
+  cfg = await api('session');
+  me = cfg.user;
+  if (!me) {
+    signin(cfg.initial);
+    return;
+  }
+  owner = me.role === 'owner';
+  write = owner || me.role === 'contributor';
+  review = owner || me.role === 'reviewer';
+  read = me.role !== 'engineer';
+  engineer = owner || !read;
+  await render();
+}
+function layout() {
+  const nav = (id, ic, count) =>
+    `<a href="#${id}" class="nav ${id === area ? 'selected' : ''}">${icon(ic)}${labels[id]}${count ? `<small>${count}</small>` : ''}</a>`;
+  shell.innerHTML = `<aside>${brand}<div class="navgroup">Çalışma alanı</div>
+    ${read ? nav('sets', 'database') + nav('review', 'review', sum('pending')) : ''}
+    ${nav('releases', 'package')}${engineer ? nav('runs', 'flask') : ''}
+    <div class="navgroup">Yönetim</div>
+    ${nav('team', 'users')}${owner ? nav('audit', 'clock') : ''}${nav('connect', 'plug')}
+    <div class="grow"></div>
+    <div class="server"><i></i>${cfg.postgres ? 'PostgreSQL' : 'Yerel çalışma alanı'}</div>
+    <div class="user"><span class="avatar">${esc(me.name.slice(0, 2).toLocaleUpperCase('tr'))}</span>
+    <div><strong>${esc(me.name)}</strong><small>${cfg.roles[me.role]}</small></div>${btn('logout', '', 'power', 'iconbtn', 'title="Çıkış yap" aria-label="Çıkış yap"')}</div>
+    </aside><div class="scrim" data-act="menu"></div>
+    <div class="right"><div class="topbar">${btn('menu', '', 'menu', 'iconbtn mobile', 'aria-label="Menü"')}<span>Dataset Studio</span>${icon('next', 14)}
+    <b>${labels[area]}</b><div class="grow"></div>${btn('guide', 'Kılavuz', 'book', 'ghost')}</div><main id="main"></main></div>`;
+}
+async function render() {
+  if (!me) return;
+  modal.close();
+  const [route, id] = location.hash.slice(1).split('/');
+  area = Object.hasOwn(labels, route) ? route : 'sets';
+  if (!read && ['sets', 'review'].includes(area)) area = 'releases';
+  if ((area === 'runs' && !engineer) || (area === 'audit' && !owner)) area = 'team';
+  [sets, releases, members] = await Promise.all([
+    read ? api('datasets') : [],
+    api('releases'),
+    api('team'),
+  ]);
+  layout();
+  active = null;
+  const main = $('#main');
+  if (id && read && ['sets', 'review'].includes(area) && sets.some((d) => d.id === id)) {
+    active = await api('datasets/' + id);
+    detail();
+  } else if (['sets', 'review'].includes(area)) {
+    home();
+  } else if (area === 'releases') {
+    main.innerHTML =
+      heading('Sürümler', 'Onaylanmış paketler ve doğrulama özetleri.') +
+      (releases.length
+        ? `<div class="cards">${releases
+            .map(
+              (
+                r,
+              ) => `<section class="panel release"><div class="row">${mark(r.kind)}<div class="grow"><h3>${esc(r.title)}</h3><small>${date(r.created_at)}</small></div>${badge('v' + r.version, 'green')}</div>
+       <div class="row">${Object.entries(r.details.counts)
+         .map(([k, n]) => badge(sections[k] + ' ' + n))
+         .join('')}${badge(r.details.formats.join(' + ').toUpperCase(), 'purple')}</div>
+       <details><summary>SHA-256 ve paket içeriği</summary><pre>${esc(r.digest)}\n\n${esc(Object.keys(r.details.files).join('\n'))}</pre></details>
+       ${engineer ? actionbar(btn('run', 'Deney kaydet', 'flask', '', 'data-id="' + r.id + '"') + link('/api/releases/' + r.id + '/zip', 'ZIP indir', 'download', 'primary')) : ''}</section>`,
+            )
+            .join('')}</div>`
+        : empty(
+            'Henüz sürüm yok',
+            'Bağımsız inceleme tamamlandığında yönetici veri setinden yeni bir sürüm oluşturabilir.',
+            'package',
+          ));
+  } else if (area === 'team') {
+    main.innerHTML =
+      heading(
+        'Ekip',
+        'Üyeler aynı veri setleri üzerinde çalışır. Onay için ikinci bir kişi gerekir.',
+        owner ? btn('invite', 'Davet kodu oluştur', 'plus', 'primary') : '',
+      ) +
+      grid(
+        ['Üye', 'Rol', 'Katılım', 'Durum', ''],
+        members.map((m) => [
+          `<b>${esc(m.name)}${m.id === me.id ? ' (sen)' : ''}</b>`,
+          cfg.roles[m.role],
+          date(m.created_at),
+          badge(m.active ? 'Aktif' : 'Pasif', m.active ? 'green' : ''),
+          owner && m.role !== 'owner'
+            ? btn('toggle', m.active ? 'Pasife al' : 'Etkinleştir', '', '', 'data-id="' + m.id + '"')
+            : '',
+        ]),
+      ) +
+      `<section class="panel explain"><h3>Görev paylaşımı</h3><p>Hazırlayan kaynak yükler ve düzenler. İnceleyen doğrular veya gerekçeyle reddeder. Yönetici diğer üyelerin kayıtlarını da inceleyebilir ve sürüm oluşturur. AI mühendisi onaylı paketleri indirir ve deney kaydeder.</p></section>`;
+  } else if (area === 'runs') {
+    const runs = await api('experiments');
+    main.innerHTML =
+      heading(
+        'Deneyler',
+        'Eğitim ortamında aldığın sonuçları kullandığın sürümle eşleştir.',
+        releases.length ? btn('run', 'Deney kaydet', 'plus', 'primary') : '',
+      ) +
+      (runs.length
+        ? grid(
+            ['Model', 'Veri seti', 'Ortam', 'Yöntem', 'Checkpoint', 'Sonuçlar', 'Kaydeden'],
+            runs.map((r) => [
+              esc(r.model),
+              esc(r.title) + ' · v' + r.version,
+              esc(r.platform),
+              esc(r.strategy),
+              esc(r.checkpoint),
+              esc(r.metrics),
+              esc(r.name),
+            ]),
+          )
+        : empty(
+            'Deney kaydı yok',
+            'İlk sürümden sonra model, eğitim yöntemi, checkpoint ve ölçümleri buraya kaydedebilirsin.',
+            'flask',
+          ));
+  } else if (area === 'audit') {
+    const logs = await api('audit');
+    main.innerHTML =
+      heading('İşlem geçmişi', 'En son 300 ekip işlemi.') +
+      grid(
+        ['Zaman', 'Üye', 'İşlem', 'Veri seti', 'Ayrıntı'],
+        logs.map((l) => [
+          date(l.happened),
+          esc(l.name),
+          esc(l.action),
+          esc(l.title || '—'),
+          `<span class="clamp" title="${esc(l.detail)}">${esc(l.detail)}</span>`,
+        ]),
+      );
+  } else {
+    main.innerHTML =
+      heading('Bağlantılar', 'Bu kurulumdaki veri kaynakları ve eğitim ortamları.') +
+      `<div class="cards">${[
+        [
+          'database',
+          cfg.postgres ? 'PostgreSQL' : 'Yerel SQLite',
+          'Etkin',
+          cfg.postgres
+            ? 'Sunucu, özel dataset_studio şemasını kullanıyor.'
+            : 'Ham dosyalar, incelemeler ve sürümler aynı bilgisayardaki veritabanında saklanır.',
+        ],
+        [
+          'ai',
+          'AI önerileri',
+          cfg.ai ? 'Ayarlı' : 'İsteğe bağlı',
+          cfg.ai
+            ? esc(cfg.ai) + ' · ' + esc(cfg.ai_host) + ' · ' + cfg.prompt
+            : 'LM Studio veya OpenAI uyumlu bir sunucu için .env dosyasında STUDIO_AI_URL ve STUDIO_AI_MODEL alanlarını ayarla.',
+        ],
+        [
+          'package',
+          'Kaggle',
+          'Özel yükleme',
+          'Sürümlerden onaylı ZIP’i al. kaggle_publish.py ile paketi doğrulayıp yalnızca açık komutla yeni bir özel veri seti oluşturabilirsin.',
+        ],
+        [
+          'text',
+          'Colab ve Jupyter',
+          'Paket',
+          'ZIP’i açıp load_release.py ile seçtiğin biçimi ve veri bölümünü doğrulayarak yükle.',
+        ],
+        [
+          'plug',
+          'Azure ML Studio',
+          'Dosya aktarımı',
+          'ZIP’in içeriğini bir uri_folder olarak kaydet. Eğitim işinde aynı yükleyiciyi kullan.',
+        ],
+        [
+          'grid',
+          'Parquet',
+          cfg.parquet ? 'Etkin' : 'İsteğe bağlı',
+          cfg.parquet
+            ? 'Sürüm oluştururken Parquet çıktısını ekleyebilirsin.'
+            : 'Parquet için pyarrow kur. JSONL ve CSV her sürümde yer alır.',
+        ],
+      ]
+        .map(
+          ([ic, t, state, p]) =>
+            `<section class="panel release"><div class="row">${mark(ic)}<h3 class="grow">${t}</h3>${badge(state, state === 'Etkin' ? 'green' : '')}</div><p>${p}</p></section>`,
+        )
+        .join('')}</div>`;
+  }
+}
+function home() {
+  const rev = area === 'review';
+  const list = rev ? sets.filter((s) => s.summary.pending) : sets;
+  $('#main').innerHTML =
+    heading(
+      rev ? 'İnceleme' : 'Veri setleri',
+      rev
+        ? 'Düzeltme ve akademik onay bekleyen kayıtları incele.'
+        : 'Kaynaklarını düzenle, kontrol et ve eğitim paketine dönüştür.',
+      write && !rev
+        ? btn('demo', 'Örnekle dene', 'flask') + btn('upload', 'Yeni veri seti', 'plus', 'primary')
+        : '',
+    ) +
+    (!rev && write
+      ? `<button type="button" class="drop" data-act="upload">${art}<div><h2>Dosyanı buraya bırak</h2>
+    <p>veya <span>bilgisayarından seç</span></p><small>PDF, Word, Excel, CSV, JSON, JSONL, metin ve görsel · En fazla 15 MB</small></div>${icon('upload', 24)}</button>`
+      : '') +
+    (sets.length
+      ? `<div class="stats">${[
+          ['database', 'Toplam kayıt', sum('total')],
+          ['review', 'İnceleme bekliyor', sum('pending')],
+          ['alert', 'Hatalı kayıt', sum('issues')],
+          ['check', 'Onaylı kayıt', sum('approved')],
+        ]
+          .map(
+            ([ic, t, n]) =>
+              `<div>${mark(ic)}<div><small>${t}</small><strong>${fmt(n)}</strong></div></div>`,
+          )
+          .join('')}</div>`
+      : '') +
+    (list.length
+      ? `<div class="section"><h2>${rev ? 'İnceleme kuyruğu' : 'Tüm veri setleri'} <em>${list.length}</em></h2><label class="search">${icon('search', 17)}<input id="query" type="search" aria-label="Veri seti ara" placeholder="Veri seti ara"></label></div><div id="collection"></div>`
+      : !rev && write
+        ? `<div class="section"><h2>Başlangıç şablonları</h2><small>CSV</small></div>
+      <div class="templates">${Object.entries(cfg.kinds)
+        .map(
+          ([k, t]) =>
+            `<a href="/api/template/${k}" download>${mark(k)}<div><h3>${t}</h3><p>${kindText[k]}</p></div>${icon('download', 17)}</a>`,
+        )
+        .join('')}</div>`
+        : empty(
+            rev ? 'Bekleyen inceleme yok' : 'Henüz veri seti yok',
+            'Yeni kayıtlar eklendiğinde burada görünecek.',
+            'review',
+          ));
+  if (!list.length) return;
+  const draw = () => {
+    const results = list.filter((d) =>
+      d.title.toLocaleLowerCase('tr').includes($('#query').value.toLocaleLowerCase('tr')),
+    );
+    $('#collection').innerHTML = results.length
+      ? grid(
+          ['Veri seti', 'Kayıt', 'Kalite kontrolü', 'Onay', 'Son güncelleme', ''],
+          results.map((d) => {
+            const s = d.summary,
+              count = s.total - s.rejected;
+            return [
+              `<a class="row dataset" href="#${area}/${d.id}">${mark(d.kind)}<div><b>${esc(d.title)}</b><small>${cfg.kinds[d.kind]} · ${esc(d.name)}</small></div></a>`,
+              fmt(s.total),
+              s.issues
+                ? badge(s.issues + ' hata', 'red')
+                : s.warnings
+                  ? badge(s.warnings + ' uyarı', 'amber')
+                  : badge('Sorun yok', 'green'),
+              `<span>${s.approved} / ${count}</span><div class="bar"><i style="width:${count ? (s.approved / count) * 100 : 0}%"></i></div>`,
+              date(d.updated_at),
+              `<a class="iconbtn" aria-label="Aç" href="#${area}/${d.id}">${icon('next')}</a>`,
+            ];
+          }),
+        )
+      : empty('Eşleşme yok', 'Farklı bir adla ara.', 'search');
+    $$('#collection tr').forEach(
+      (tr) =>
+        (tr.onclick = () => {
+          const a = $('a', tr);
+          if (a) location.hash = a.hash;
+        }),
+    );
+  };
+  $('#query').oninput = draw;
+  draw();
+}
+function detail() {
+  const d = active,
+    st = d.summary;
+  page = 0;
+  filter = area === 'review' ? 'pending' : '';
+  search = '';
+  $('#main').innerHTML =
+    `<a class="back" href="#${area}">${icon('back', 16)} ${labels[area]}</a>` +
+    heading(
+      d.title,
+      cfg.kinds[d.kind] +
+        ' · ' +
+        d.sources.length +
+        ' kaynak · ' +
+        cfg.formats[d.kind].join(' / ').toUpperCase(),
+      link('/api/datasets/' + d.id + '/sheet', 'İnceleme CSV') +
+        (write && cfg.ai ? btn('bulk', 'AI ile tamamla', 'ai') : '') +
+        (write ? btn('append', 'Dosya ekle', 'plus') : '') +
+        (owner ? btn('release', 'Sürüm oluştur', 'package', 'primary') : ''),
+    ) +
+    `<section class="panel summary"><div class="row">${mark('shield')}<div class="grow"><h3>${st.approved} / ${st.total - st.rejected} kayıt onaylandı</h3>
+   <p>${st.issues ? st.issues + ' kayıtta hata var. Düzeltmek için kaydı aç.' : st.pending ? 'Akademik onayı kaydı hazırlamayan bir ekip üyesi vermeli.' : 'Reddedilen kayıtlar sürüme eklenmez.'}</p></div>
+   ${st.warnings ? badge(st.warnings + ' uyarı', 'amber') : ''}</div>
+   <div class="bar"><i style="width:${(st.approved / Math.max(1, st.total - st.rejected)) * 100}%"></i></div>
+   <div class="row splits">${Object.entries(sections)
+     .map(([k, v]) => badge(v + ' ' + st[k]))
+     .join(
+       '',
+     )}<div class="grow"></div>${btn('sources', 'Kaynak dosyaları', 'folder', 'ghost')}</div></section>
+   <div class="section"><div class="tabs">${[
+     ['', 'Tümü', st.total],
+     ['issues', 'Hatalı', st.issues],
+     ['warnings', 'Uyarı', st.warnings],
+     ['pending', 'Bekleyen', st.pending],
+     ['approved', 'Onaylı', st.approved],
+     ['rejected', 'Reddedilen', st.rejected],
+   ]
+     .map(([k, t, n]) =>
+       btn('filter', t + ' ' + n, '', k === filter ? 'tab on' : 'tab', 'data-key="' + k + '"'),
+     )
+     .join('')}</div>
+   <label class="search">${icon('search', 17)}<input id="query" type="search" aria-label="Kayıt ara" placeholder="Kayıt ara"></label></div><div id="records"></div>`;
+  $('#query').oninput = (e) => {
+    search = e.target.value;
+    page = 0;
+    drawRows();
+  };
+  drawRows();
+}
+function drawRows() {
+  const result = active.rows.filter(
+    (r) =>
+      (!filter ||
+        (filter === 'issues'
+          ? r.errors.length
+          : filter === 'warnings'
+            ? r.warnings.length
+            : r.state === filter)) &&
+      (!search ||
+        Object.values(r.data)
+          .join(' ')
+          .toLocaleLowerCase('tr')
+          .includes(search.toLocaleLowerCase('tr'))),
+  );
+  const visible = result.slice(page * 30, (page + 1) * 30);
+  $('#records').innerHTML = visible.length
+    ? grid(
+        ['#', 'İçerik', 'Ders ve konu', 'Bölüm', 'Durum', ''],
+        visible.map((r) => {
+          const status = r.errors.length
+            ? badge(r.errors.length + ' hata', 'red')
+            : r.state === 'rejected'
+              ? badge('Reddedildi')
+              : r.state === 'approved'
+                ? badge('Onaylı', 'green')
+                : badge('Bekliyor', 'amber');
+          return [
+            r.number,
+            `<button class="textbtn" data-act="open" data-id="${r.id}"><b>${esc(r.data[firstField[active.kind]] || 'Boş kayıt')}</b></button>
+    <small class="clamp ${r.errors.length ? 'danger' : ''}">${esc(r.errors[0] || r.warnings[0] || r.note || r.location)}</small>`,
+            `${esc(r.data.subject || '—')}<small>${esc(r.data.topic || '—')}</small>`,
+            sections[r.split] || '—',
+            status,
+            btn('open', '', 'next', 'iconbtn', 'aria-label="Kaydı aç" data-id="' + r.id + '"'),
+          ];
+        }),
+      ) +
+      `<div class="section"><small>${result.length} kayıt · Sayfa ${page + 1} / ${Math.ceil(result.length / 30)}</small><div class="actions">${btn('prev', 'Önceki', 'back', '', page ? '' : 'disabled')}${btn('next', 'Sonraki', 'arrow', '', (page + 1) * 30 >= result.length ? 'disabled' : '')}</div></div>`
+    : empty('Bu görünümde kayıt yok', 'Diğer filtreleri kontrol et.', 'search');
+  $$('#records tbody tr').forEach(
+    (tr) =>
+      (tr.onclick = (e) => {
+        if (!e.target.closest('button')) $('button', tr).click();
+      }),
+  );
+}

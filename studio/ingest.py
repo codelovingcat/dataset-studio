@@ -1,0 +1,420 @@
+"""Read untrusted source bytes into attributed, editable drafts. Never import approvals."""
+
+import csv
+import io
+import json
+import os
+import re
+import shutil
+import subprocess
+import unicodedata
+import uuid
+import zipfile
+from pathlib import Path
+from threading import Lock
+
+from validator import norm
+
+LIMIT = 15 * 1024 * 1024
+MAX_ROWS = 3000
+MAX_CHARS = 2_000_000
+PDF_LOCK = Lock()  # PDFium is not thread-safe.
+KINDS = {
+    "question": "Soru çözümü",
+    "curriculum": "Müfredat ve kazanım",
+    "instruction": "Talimat ve yanıt",
+    "preference": "Tercih karşılaştırması",
+    "text": "Bilgi metni",
+}
+COMMON = (
+    "subject",
+    "topic",
+    "grade",
+    "difficulty",
+    "program",
+    "exam_year",
+    "outcome_code",
+    "curriculum_version",
+    "family",
+    "source_ref",
+    "language",
+    "source_id",
+)
+SPEC = {
+    "question": ("question_text", "options", "correct_answer", "solution", "hint"),
+    "curriculum": ("learning_outcome", "unit"),
+    "instruction": ("prompt", "input", "completion"),
+    "preference": ("prompt", "chosen", "rejected"),
+    "text": ("text",),
+}
+ALIASES = {
+    "subject": "ders|brans|course",
+    "topic": "konu|alt_konu",
+    "grade": "sinif|grade_level",
+    "unit": "unite|tema",
+    "difficulty": "zorluk|level",
+    "program": "sinav|exam",
+    "exam_year": "year|yil|sinav_yili",
+    "family": "group_id|family_id|grup|soru_ailesi",
+    "source_id": "question_id|id|curriculum_id",
+    "outcome_code": "kazanim_kodu|official_outcome_code|kod",
+    "source_ref": "source|kaynak|url|reference",
+    "language": "dil",
+    "curriculum_version": "mufredat_surumu|surum|version",
+    "learning_outcome": "outcome|kazanim|ogrenme_ciktisi",
+    "question_text": "question|soru|soru_metni|problem|prompt|instruction",
+    "correct_answer": "answer|dogru_cevap|dogru_yanit|cevap|correct_option|yanit",
+    "solution": "solution_steps|cozum|cozum_adimlari|explanation|aciklama|output",
+    "options": "secenekler|siklar|choices",
+    "hint": "ipucu",
+    "prompt": "soru|instruction|talimat|istem|question",
+    "completion": "cevap|yanit|output|answer|response",
+    "input": "girdi|context",
+    "text": "content|metin|icerik",
+    "chosen": "tercih_edilen|iyi_yanit",
+    "rejected": "reddedilen|kotu_yanit",
+}
+PII = re.compile(
+    r"[\w.+-]{1,100}@[\w.-]{1,255}\.[a-zA-Z]{2,}|(?<!\d)(?:\+?90[ .-]?)?0?5\d{2}[ .-]?\d{3}[ .-]?\d{2}[ .-]?\d{2}(?!\d)|(?<!\d)[1-9]\d{10}(?!\d)|\bTR(?:[ ]?\d){24}\b",
+    re.I,
+)
+
+
+def key(v):
+    v = str(v).translate(str.maketrans("İıŞşĞğÜüÖöÇç", "iiSsGgUuOoCc")).lower()
+    return re.sub(r"[^a-z0-9]+", "_", v).strip("_")
+
+
+def clean(v):
+    if v is None:
+        return ""
+    if isinstance(v, dict):
+        v = "\n".join(f"{a}) {b}" for a, b in v.items())
+    if isinstance(v, list):
+        v = "\n".join(map(str, v))
+    return "\n".join(norm(line) for line in str(v).replace("\x00", "").splitlines()).strip()
+
+
+def record(row, kind, defaults, locator, raw, trigger=""):
+    if not isinstance(row, dict):
+        raise ValueError(f"{locator} bir nesne olmalı.")
+    fields = {key(k): clean(v) for k, v in row.items()}
+    if len(fields) != len(row):
+        raise ValueError(f"{locator} aynı anlama gelen sütun başlıkları içeriyor.")
+    data = {}
+    for field in COMMON + SPEC[kind]:
+        names = [field, *ALIASES.get(field, "").split("|")]
+        data[field] = next((fields[n] for n in names if fields.get(n)), clean(defaults.get(field)))
+    data["language"] = data["language"] or "tr"
+    if kind == "question" and not data["options"]:
+        data["options"] = "\n".join(f"{s.upper()}) {fields[s]}" for s in "abcde" if fields.get(s))
+    if kind == "instruction" and isinstance(row.get("messages"), list):
+        pair = row["messages"]
+        if len(pair) != 2 or [m.get("role") for m in pair] != ["user", "assistant"]:
+            raise ValueError("Sohbet verisi her satırda bir kullanıcı ve bir asistan mesajı içermeli.")
+        data.update(prompt=clean(pair[0].get("content")), completion=clean(pair[1].get("content")))
+    if not data[SPEC[kind][0]] and trigger:
+        data[SPEC[kind][0]] = clean(raw)
+    if max(map(len, data.values())) > 24000 or len(raw) > 48000:
+        raise ValueError(f"{locator} çok uzun. İçeriği daha küçük parçalara bölün.")
+    split = key(fields.get("split", ""))
+    return dict(
+        id=uuid.uuid4().hex,
+        data=data,
+        location=locator,
+        raw=raw,
+        method=trigger or "Tablo",
+        split_hint={"val": "validation", "eval": "validation"}.get(split, split),
+        state="pending",
+        note="",
+        reviewer=None,
+        editors=[],
+        ai=None,
+    )
+
+
+def unpack_guard(blob):
+    with zipfile.ZipFile(io.BytesIO(blob)) as archive:
+        files = archive.infolist()
+        if len(files) > 2000 or sum(f.file_size for f in files) > 48_000_000:
+            raise ValueError("Belgenin açılmış boyutu çok büyük.")
+        if any(f.flag_bits & 1 for f in files):
+            raise ValueError("Parolalı belgeler desteklenmiyor.")
+
+
+def check_headers(header):
+    names = [key(v or "") for v in header]
+    if not names or not all(names) or len(set(names)) != len(names) or len(names) > 120:
+        raise ValueError("Sütun başlıkları dolu ve benzersiz olmalı. En fazla 120 sütun kullanın.")
+    return names
+
+
+def rows(stream):
+    first = next(stream, None)
+    if first is None:
+        return
+    header = check_headers(first)
+    for i, line in enumerate(stream, 2):
+        if not any(x is not None and str(x).strip() for x in line):
+            continue
+        if len(line) != len(header):
+            raise ValueError(f"Satır {i} için sütun sayısı başlıkla uyuşmuyor.")
+        yield dict(zip(header, line)), f"Satır {i}"
+
+
+def table(blob, ext):
+    if ext == "xlsx":
+        from openpyxl import load_workbook
+
+        unpack_guard(blob)
+        book = load_workbook(io.BytesIO(blob), read_only=True, data_only=True, keep_links=False)
+        try:
+            for sheet in book:
+                if (sheet.max_column or 0) > 120 or (sheet.max_row or 0) > MAX_ROWS + 1:
+                    raise ValueError("Excel sayfası çok büyük. Yalnızca dolu hücreleri aktarın.")
+                for row, where in rows(iter(sheet.values)):
+                    yield row, f"{sheet.title} · {where}"
+        finally:
+            book.close()
+        return
+    source = blob.decode("utf-8-sig")
+    if ext in ("csv", "tsv"):
+        try:
+            sep = csv.Sniffer().sniff(source[:8192], delimiters=",;\t|").delimiter
+        except csv.Error:
+            sep = max(",;\t|", key=source.splitlines()[0].count)
+        yield from rows(csv.reader(io.StringIO(source), delimiter=sep, strict=True))
+    elif ext == "jsonl":
+        for i, line in enumerate(source.splitlines(), 1):
+            if line.strip():
+                yield json.loads(line), f"Satır {i}"
+    else:
+        obj = json.loads(source)
+        if isinstance(obj, dict):
+            obj = obj.get("records", [obj])
+        if not isinstance(obj, list):
+            raise ValueError("JSON bir kayıt veya kayıt dizisi olmalı.")
+        for i, row in enumerate(obj, 1):
+            yield row, f"Kayıt {i}"
+
+
+def ocr(image):
+    engine = os.getenv("TESSERACT_CMD") or shutil.which("tesseract")
+    if not engine:
+        raise ValueError("Tarama için Tesseract gerekli. Türkçe dil paketini kurun veya metin yükleyin.")
+    buf = io.BytesIO()
+    image.convert("RGB").save(buf, format="PNG")
+    languages = os.getenv("OCR_LANG", "tur+eng")
+    try:
+        result = subprocess.run(
+            [engine, "stdin", "stdout", "-l", languages],
+            input=buf.getvalue(),
+            capture_output=True,
+            timeout=35,
+            check=True,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise ValueError("OCR başarısız. Tesseract kurulumunu ve dil paketlerini kontrol edin.") from exc
+    if b"Failed loading language" in result.stderr:
+        raise ValueError("OCR dili eksik. Tesseract dil paketlerini veya OCR_LANG ayarını kontrol edin.")
+    return result.stdout.decode("utf-8").strip()
+
+
+def pages(blob, ext):
+    if ext in ("txt", "md"):
+        yield blob.decode("utf-8-sig"), "Metin", "Metin"
+    elif ext == "docx":
+        from docx import Document
+
+        unpack_guard(blob)
+        doc = Document(io.BytesIO(blob))
+        parts = [p.text for p in doc.paragraphs]
+        parts += [" | ".join(c.text for c in r.cells) for t in doc.tables for r in t.rows]
+        yield "\n".join(parts), "Belge", "Word"
+    elif ext == "pdf":
+        import pypdfium2 as pdf
+        from pypdf import PdfReader
+
+        source = PdfReader(io.BytesIO(blob))
+        if source.is_encrypted or len(source.pages) > 120:
+            raise ValueError("Şifresiz ve en fazla 120 sayfalık bir PDF seçin.")
+        for i, page in enumerate(source.pages):
+            text = page.extract_text() or ""
+            method = "PDF"
+            if not text.strip():
+                with PDF_LOCK:
+                    doc = pdf.PdfDocument(blob)
+                    try:
+                        p = doc[i]
+                        image = p.render(scale=min(3, 2600 / max(p.get_size()))).to_pil().copy()
+                    finally:
+                        doc.close()
+                text, method = ocr(image), "OCR"
+            if not text.strip():
+                raise ValueError(f"Sayfa {i + 1} okunamadı. Boş sayfayı çıkarın veya taramayı düzeltin.")
+            yield text, f"Sayfa {i + 1}", method
+    elif ext in ("jpeg", "jpg", "png", "webp"):
+        from PIL import Image, ImageOps
+
+        with Image.open(io.BytesIO(blob)) as img:
+            if img.width * img.height > 20000000:
+                raise ValueError("Görsel 20 megapikseli geçemez.")
+            yield ocr(ImageOps.exif_transpose(img)), "Görsel", "OCR"
+    else:
+        raise ValueError("Bu dosya uzantısı desteklenmiyor.")
+
+
+QUESTION = r"(?im)(?=^[ \t]*(?:(?:soru|question)\s*(?:\d+\s*)?[:.)-]|\d{1,4}[.)]\s+))"
+MARK = re.compile(
+    r"(?im)^\s*(ders|konu|sınıf|soru(?:\s*\d+)?|cevap|doğru cevap|çözüm|ipucu|kazanım|öğrenme çıktısı|yanıt|talimat|tercih edilen|reddedilen)\s*[:：]\s*"
+)
+
+
+def blocks(text, kind):
+    text = unicodedata.normalize("NFC", text).replace("\r\n", "\n").strip()
+    if not text:
+        return
+    pattern = {
+        "question": QUESTION,
+        "curriculum": r"(?m)(?=^[A-ZÇİĞÖŞÜ]{2,10}\.\d+\.\d+)",
+        "instruction": r"(?im)(?=^Talimat\s*:)",
+        "preference": r"(?im)(?=^Talimat\s*:)",
+    }.get(kind)
+    if kind == "question" and re.search(r"(?im)^soru\s*\d*\s*:", text):
+        pattern = r"(?im)(?=^soru\s*\d*\s*:)"
+    parts = (
+        re.split(pattern, text) if pattern and re.search(pattern, text) else re.split(r"\n\s*\n", text)
+    )
+    for part in parts:
+        part = part.strip()
+        if not part:
+            continue
+        fields = {}
+        if kind == "text":
+            fields["text"] = part
+        else:
+            matches = list(MARK.finditer(part))
+            content = part[: matches[0].start()].strip() if matches else part
+            if content:
+                fields[SPEC[kind][0]] = re.sub(r"^\d+[.)]\s+", "", content)
+            for i, m in enumerate(matches):
+                name = re.sub(r"_?\d+$", "", key(m[1]))
+                value = part[m.end() : matches[i + 1].start() if i + 1 < len(matches) else None].strip()
+                fields[name] = value
+            if kind == "curriculum":
+                match = re.match(r"^([A-ZÇİĞÖŞÜ]{2,10}(?:\.\d+){2,})\.?\s+(.+)", part, re.S)
+                if match:
+                    fields.update(outcome_code=match[1], learning_outcome=match[2])
+            if kind == "question":
+                field = "soru" if "soru" in fields else "question_text"
+                q = fields.get(field, "")
+                choices = re.search(r"(?:^|\s)A[.)]\s*", q)
+                if choices and re.search(r"\sB[.)]", q):
+                    fields[field], fields["options"] = q[: choices.start()], q[choices.start() :]
+        yield fields, part
+
+
+def parse(name, blob, kind, defaults):
+    ext = Path(name).suffix.lower().lstrip(".")
+    if kind not in KINDS or not blob or len(blob) > LIMIT:
+        raise ValueError("Türü kontrol edin. Dosya boş olmamalı ve 15 MB sınırını aşmamalı.")
+    results, size = [], 0
+
+    def add(row, loc, raw, method=""):
+        nonlocal size
+        size += len(raw)
+        if len(results) >= MAX_ROWS or size > MAX_CHARS:
+            raise ValueError("Tek yüklemede en fazla 3.000 kayıt ve 2 milyon karakter işlenebilir.")
+        results.append(record(row, kind, defaults, loc, raw, method))
+
+    try:
+        if ext in ("csv", "tsv", "json", "jsonl", "xlsx"):
+            for row, loc in table(blob, ext):
+                add(row, loc, json.dumps(row, ensure_ascii=False, default=str))
+        else:
+            for text, loc, method in pages(blob, ext):
+                for i, (fields, raw) in enumerate(blocks(text, kind), 1):
+                    add(fields, f"{loc} · {i}", raw, method)
+    except UnicodeDecodeError as exc:
+        raise ValueError("Lütfen metni UTF-8 olarak kaydedin.") from exc
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"JSON okunamadı. {exc.colno}. sütun yakınındaki biçimi kontrol edin.") from exc
+    except ValueError:
+        raise
+    except Exception as exc:
+        raise ValueError(
+            "Belgeyi okuyamadım. Biçimi, sütunları ve dosya bütünlüğünü kontrol edin."
+        ) from exc
+    if results and not any(r["data"][SPEC[kind][0]] for r in results):
+        label = SPEC[kind][0]
+        raise ValueError(
+            f"Hiçbir kayıtta {label} bulunamadı. İçerik türünü ve CSV şablonunu kontrol edin."
+        )
+    if not results:
+        raise ValueError("Okunabilir kayıt bulunamadı.")
+    return results
+
+
+def match_answers(rows, name, blob):
+    """Attach a supplemental answer table by stable source ID, never by row position."""
+    ext = Path(name).suffix.lower().lstrip(".")
+    if not blob or ext not in {"csv", "tsv", "xlsx", "json", "jsonl"}:
+        raise ValueError("Cevap anahtarı CSV, TSV, XLSX, JSON veya JSONL olmalı.")
+    by_id = {r["data"]["source_id"]: r for r in rows}
+    if "" in by_id or len(by_id) != len(rows):
+        raise ValueError("Eşleme için her soruda benzersiz question_id gerekli.")
+    seen = set()
+    try:
+        for data, where in table(blob, ext):
+            raw = json.dumps(data, ensure_ascii=False, default=str)
+            row = record(data, "question", {}, where, raw)["data"]
+            source_id = row["source_id"]
+            if source_id not in by_id or source_id in seen:
+                raise ValueError(f"{where} · Cevap anahtarında yinelenen veya tanımsız question_id.")
+            if not row["correct_answer"]:
+                raise ValueError(f"{where} · Doğru cevap eksik.")
+            seen.add(source_id)
+            item = by_id[source_id]
+            for field in ("correct_answer", "solution", "hint"):
+                if row[field]:
+                    if item["data"][field] and item["data"][field] != row[field]:
+                        raise ValueError(f"{where} · Cevap anahtarı sorudaki bilgiyle çelişiyor.")
+                    item["data"][field] = row[field]
+            item["raw"] += "\nCevap anahtarı · " + where + "\n" + raw
+            item["location"] += " / Anahtar · " + where
+    except ValueError:
+        raise
+    except Exception as exc:
+        raise ValueError("Cevap anahtarı okunamadı.") from exc
+    if len(seen) != len(rows):
+        raise ValueError("Cevap anahtarında eksik soru var. question_id değerlerini kontrol edin.")
+
+
+def preview(name, blob, page):
+    """Return raster pixels only. Do not embed untrusted PDFs or uploaded active content."""
+    from PIL import Image, ImageOps
+
+    ext = Path(name).suffix.lower()
+    if ext == ".pdf":
+        import pypdfium2 as pdf
+
+        with PDF_LOCK:
+            doc = pdf.PdfDocument(blob)
+            try:
+                if not 1 <= page <= len(doc):
+                    raise ValueError("Sayfa bulunamadı.")
+                p = doc[page - 1]
+                raster = p.render(scale=min(3, 2400 / max(p.get_size()))).to_pil().copy()
+            finally:
+                doc.close()
+    elif ext in {".jpeg", ".jpg", ".png", ".webp"}:
+        with Image.open(io.BytesIO(blob)) as source:
+            if source.width * source.height > 20_000_000:
+                raise ValueError("Görsel çok büyük.")
+            raster = ImageOps.exif_transpose(source)
+            raster.thumbnail((2400, 2400))
+    else:
+        raise ValueError("Yalnızca PDF ve görseller için önizleme var.")
+    buf = io.BytesIO()
+    raster.convert("RGB").save(buf, format="PNG")
+    return buf.getvalue()

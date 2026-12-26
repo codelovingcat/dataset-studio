@@ -1,0 +1,4 @@
+-r requirements.txt
+pyarrow==25.0.1
+psycopg[binary]==3.3.11
+kaggle==2.2.6

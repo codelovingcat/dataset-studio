@@ -1,0 +1,374 @@
+import io
+import json
+import os
+import tempfile
+import unittest
+import zipfile
+from pathlib import Path
+from unittest.mock import patch
+
+from fastapi.testclient import TestClient
+
+from kaggle_publish import main as kaggle_main
+from kaggle_publish import verify
+from studio import assistance, ingest, package, quality
+from studio.api import create_app
+
+
+class WorkspaceTests(unittest.TestCase):
+    def setUp(self):
+        env = patch.dict(os.environ, STUDIO_SETUP_CODE="", STUDIO_ORIGIN="", STUDIO_AI_URL="")
+        env.start()
+        self.addCleanup(env.stop)
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = tmp.name
+        self.app = create_app(tmp.name)
+        self.owner = self.client()
+        self.join(self.owner, "Owner")
+
+    def client(self):
+        return TestClient(self.app, headers={"X-Studio": "1"})
+
+    def join(self, client, name, code=""):
+        result = client.post(
+            "/api/auth/join",
+            json={"name": name, "login": name, "password": "ForTestOnly123", "invite": code},
+        )
+        self.assertEqual(result.status_code, 200, result.text)
+
+    def member(self, role):
+        client = self.client()
+        code = self.owner.post("/api/invite/" + role).json()["code"]
+        self.join(client, role, code)
+        return client
+
+    def test_sessions_and_roles(self):
+        self.assertEqual(self.client().get("/api/datasets").status_code, 401)
+        self.assertEqual(TestClient(self.app).post("/api/logout").status_code, 403)
+        self.assertEqual(
+            self.owner.post("/api/logout", headers={"Origin": "https://other.invalid"}).status_code, 403
+        )
+        code = self.owner.post("/api/invite/reviewer").json()["code"]
+        reviewer = self.client()
+        self.join(reviewer, "editor", code)
+        self.assertEqual(
+            self.client()
+            .post(
+                "/api/auth/join",
+                json=dict(name="Other", login="Other", password="ForTestOnly123", invite=code),
+            )
+            .status_code,
+            403,
+        )
+        self.assertEqual(reviewer.post("/api/datasets", data={"demo": True}).status_code, 403)
+        self.assertEqual(reviewer.post("/api/invite/engineer").status_code, 403)
+        mid = reviewer.get("/api/session").json()["user"]["id"]
+        self.owner.post("/api/team/" + mid + "/toggle")
+        self.assertEqual(reviewer.get("/api/datasets").status_code, 401)
+        other = TestClient(create_app(self.root))
+        self.assertFalse(other.get("/api/session").json()["initial"])
+
+    def test_file_import_answers_and_conflicts(self):
+        questions = "question_id;soru;year\nq1;2 + 3?;2023\nq2;4 + 2?;2024"
+        answers = "question_id;cevap;çözüm\nq2;6;4+2=6\nq1;5;2+3=5"
+        data = dict(subject="Matematik", topic="Toplama", rights="true")
+
+        def upload(a):
+            return self.owner.post(
+                "/api/datasets",
+                data=data,
+                files=dict(file=("q.csv", questions.encode()), answer_key=("k.csv", a.encode())),
+            )
+
+        self.assertEqual(upload(answers.replace("q2", "q1")).status_code, 422)
+        self.assertEqual(self.owner.get("/api/datasets").json(), [])
+        created = upload(answers)
+        self.assertEqual(created.status_code, 200, created.text)
+        path = "/api/datasets/" + created.json()["id"]
+        detail = self.owner.get(path).json()
+        self.assertEqual(len(detail["sources"]), 2)
+        self.assertEqual(detail["summary"]["issues"], 0)
+        self.assertEqual(detail["rows"][0]["data"]["correct_answer"], "5")
+        self.assertEqual(detail["rows"][1]["data"]["exam_year"], "2024")
+        self.assertEqual(
+            self.owner.post(
+                "/api/datasets",
+                files={"file": ("q.csv", questions.encode())},
+                data=dict(did=detail["id"], revision=1),
+            ).status_code,
+            409,
+        )
+        self.assertIn("2 + 3?", self.owner.get(path + "/sheet").text)
+
+    def test_independent_approval_zip_and_immutability(self):
+        reviewer, engineer = self.member("reviewer"), self.member("engineer")
+        result = self.owner.post("/api/datasets", data={"demo": True}).json()
+        self.assertEqual(result["summary"]["issues"], 2)
+        path = "/api/datasets/" + result["id"]
+        d = self.owner.get(path).json()
+        self.assertEqual(engineer.get(path).status_code, 403)
+        self.assertEqual(engineer.get("/api/source/" + d["sources"][0]["id"]).status_code, 403)
+        keys = [r["id"] for r in d["rows"]]
+        decision = dict(ids=keys[:4], checked=True, revision=1, decision="approved")
+        self.assertEqual(self.owner.post(path + "/review", json=decision).status_code, 403)
+        self.assertEqual(self.owner.post(path + "/release", json={"revision": 1}).status_code, 422)
+        self.assertEqual(reviewer.post(path + "/review", json=dict(decision, ids=keys)).status_code, 400)
+        self.assertEqual(
+            reviewer.post(path + "/review", json=dict(decision, checked=False)).status_code, 400
+        )
+        self.assertTrue(reviewer.post(path + "/review", json=decision).is_success)
+        self.assertEqual(reviewer.post(path + "/review", json=decision).status_code, 409)
+        reject = dict(revision=2, ids=keys[4:], decision="rejected")
+        self.assertEqual(reviewer.post(path + "/review", json=reject).status_code, 400)
+        self.assertTrue(
+            reviewer.post(path + "/review", json=dict(reject, note="Eksik veya hatalı")).is_success
+        )
+        parquet = self.owner.get("/api/session").json()["parquet"]
+        params = dict(revision=3, parquet=parquet)
+        release = self.owner.post(path + "/release", json=params)
+        self.assertEqual(release.status_code, 200, release.text)
+        self.assertEqual(self.owner.post(path + "/release", json=params).status_code, 409)
+        rid = release.json()["id"]
+        url = "/api/releases/" + rid
+        self.assertEqual(reviewer.get(url + "/zip").status_code, 403)
+        archive = engineer.get(url + "/zip").content
+        digest = engineer.get("/api/releases").json()[0]["digest"]
+        m = verify(archive, digest)
+        self.assertEqual(m["records"], 4)
+        self.assertEqual(m["formats"], ["sft", "grpo"])
+        self.assertEqual(any(p.endswith(".parquet") for p in m["files"]), parquet)
+        with zipfile.ZipFile(io.BytesIO(archive)) as z:
+            for split in ("train", "validation", "test"):
+                for line in z.read(f"sft/{split}.jsonl").splitlines():
+                    self.assertEqual(set(json.loads(line)), {"prompt", "completion"})
+                    self.assertNotIn("18 + 9?", line.decode())
+        with self.assertRaises(ValueError):
+            verify(archive + b"bad", digest)
+        with (
+            patch("kaggle_publish.subprocess.run") as run,
+            patch("kaggle_publish.shutil.which", return_value="kaggle"),
+        ):
+            f = Path(self.root) / "test.zip"
+            f.write_bytes(archive)
+            args = [str(f), "--sha256", digest]
+            kaggle_main(args)
+            run.assert_not_called()
+            kaggle_main(
+                args + ["--dataset", "demo/lesson-v1", "--license", "other", "--publish-private"]
+            )
+            run.assert_called_once()
+            self.assertNotIn("--public", run.call_args.args[0])
+        self.assertTrue(
+            engineer.post(
+                url + "/experiment", json=dict(model="demo", strategy="SFT", platform="Kaggle")
+            ).is_success
+        )
+        self.assertEqual(engineer.get("/api/experiments").json()[0]["release_id"], rid)
+        # Editing an approved record always re-opens it and cannot change an old export.
+        edit = dict(revision=3, rights=True, data=d["rows"][0]["data"], split="test")
+        self.assertTrue(self.owner.post(path + "/edit/" + keys[0], json=edit).is_success)
+        edited = self.owner.get(path).json()["rows"][0]
+        self.assertEqual(edited["state"], "pending")
+        self.assertTrue(any("sızıntı" in error for error in edited["errors"]))
+        self.assertEqual(engineer.get(url + "/zip").content, archive)
+        self.assertTrue(self.owner.get("/api/audit").json())
+
+    def test_scan_needs_original_confirmation(self):
+        from subprocess import CompletedProcess
+
+        from PIL import Image
+
+        f = io.BytesIO()
+        Image.new("RGB", (72, 36), "white").save(f, format="PNG")
+        with (
+            patch.dict(os.environ, TESSERACT_CMD="tesseract"),
+            patch("studio.ingest.subprocess.run", return_value=CompletedProcess([], 0, b"Sample", b"")),
+        ):
+            response = self.owner.post(
+                "/api/datasets",
+                data=dict(kind="text", rights=True, subject="Test", topic="OCR"),
+                files={"file": ("sample.png", f.getvalue())},
+            )
+        path = "/api/datasets/" + response.json()["id"]
+        reviewer = self.member("reviewer")
+        item = reviewer.get(path).json()
+        src = "/api/source/" + item["sources"][0]["id"] + "/preview/1"
+        self.assertEqual(reviewer.get(src).headers["content-type"], "image/png")
+        self.assertEqual(self.client().get(src).status_code, 401)
+        req = dict(decision="approved", checked=True, ids=[item["rows"][0]["id"]], revision=1)
+        self.assertEqual(reviewer.post(path + "/review", json=req).status_code, 400)
+        self.assertTrue(
+            reviewer.post(path + "/review", json=dict(req, original_checked=True)).is_success
+        )
+
+    def test_bulk_changes_only_fill_empty_draft_fields(self):
+        with patch.dict(os.environ, STUDIO_AI_URL="http://localhost:1234/v1", STUDIO_AI_MODEL="example"):
+            c = TestClient(create_app(self.root), headers={"X-Studio": "1"}, cookies=self.owner.cookies)
+            path = "/api/datasets/" + c.post("/api/datasets", data=dict(demo=True)).json()["id"]
+            rid = c.get(path).json()["rows"][-1]["id"]
+            data = dict(solution="İkiye böl.", correct_answer="99")
+            payload = dict(revision=1, changes={rid: data})
+            self.assertEqual(c.post(path + "/fill", json=payload).status_code, 400)
+            self.assertEqual(c.get(path).json()["rows"][-1]["data"]["solution"], "")
+            data.clear()
+            data["solution"] = "İki tarafı 3 ile bölün."
+            self.assertTrue(c.post(path + "/fill", json=payload).is_success)
+            row = c.get(path).json()["rows"][-1]
+            self.assertEqual(row["state"], "pending")
+            self.assertEqual(row["ai"]["model"], "example")
+            self.assertEqual(row["data"]["correct_answer"], "7")
+            self.assertEqual(row["errors"], [])
+
+    def test_untrusted_review_flags_ignored(self):
+        row = {
+            "prompt": "Selam",
+            "chosen": "Merhaba",
+            "rejected": "xxx",
+            "subject": "Türkçe",
+            "topic": "Selam",
+            "review_status": "APPROVED",
+            "rights_status": "VERIFIED",
+        }
+        path = "/api/datasets"
+        response = self.owner.post(
+            path, data={"kind": "preference"}, files={"file": ("x.jsonl", json.dumps(row).encode())}
+        )
+        self.assertEqual(response.json()["summary"]["pending"], 1)
+        self.assertEqual(response.json()["summary"]["issues"], 1)
+        self.assertEqual(self.owner.post(path, files={"file": ("x.jsonl", b"{")}).status_code, 422)
+        self.assertEqual(self.owner.post(path, files={"file": ("x.exe", b"test")}).status_code, 422)
+
+
+class ProcessingTests(unittest.TestCase):
+    def rows(self, body, kind="question", ext="txt"):
+        rows = ingest.parse(
+            "sample." + ext,
+            body if isinstance(body, bytes) else body.encode(),
+            kind,
+            dict(subject="Matematik", topic="Sayılar", source_ref="demo"),
+        )
+        for r in rows:
+            r.update(rights=True, source_sha="test")
+        return quality.inspect(dict(rows=rows, kind=kind))
+
+    def test_quality_flags(self):
+        rows = self.rows(
+            json.dumps(
+                [
+                    {"text": "Bir örnek", "family": "ortak", "split": "test"},
+                    {"text": "Başka bir örnek", "family": "ortak", "split": "train"},
+                    {"text": "Adres mail@example.org"},
+                    {"text": "Bir örnek"},
+                    {"text": "Bozuk �"},
+                ]
+            ),
+            "text",
+            "json",
+        )
+        self.assertTrue(all(r["errors"] for r in rows))
+        self.assertTrue(any("sızıntı" in msg for msg in rows[0]["errors"]))
+        self.assertTrue(any("kişisel" in msg for msg in rows[2]["errors"]))
+        self.assertIn("Bozuk karakter", rows[-1]["errors"])
+        self.assertEqual(package.csv_safe(" =1+2"), "' =1+2")
+
+    def test_groups_and_near_duplicates(self):
+        a = "Bir tren aynı hızla saatte otuz kilometre ilerlerse iki saat sonunda kaç kilometre gider?"
+        rows = self.rows(
+            json.dumps([{"text": s, "family": "x"} for s in (a, a.replace("iki", "üç"))]), "text", "json"
+        )
+        self.assertEqual(rows[0]["split"], rows[1]["split"])
+        self.assertTrue(rows[1]["warnings"])
+
+    def test_question_and_math(self):
+        a, b = self.rows(
+            "Soru 1: 9 ÷ 2?\nCevap: 4,5\nÇözüm: 9/2 = 4,5\nSoru 2: Görsel?\nA) X B) Y\nCevap: C\nÇözüm: Örnek."
+        )
+        self.assertFalse(a["errors"])
+        self.assertTrue(b["errors"])
+        self.assertEqual(b["data"]["options"], "A) X B) Y")
+        self.assertTrue(self.rows("Soru: 5 + 1?\nCevap: 7\nÇözüm: 5 ve 1")[0]["errors"])
+
+    def test_curriculum_chat_and_modes(self):
+        first, second = self.rows("MAT.9.1.1. Bir örnek çıktı\nMAT.9.1.2. İkinci örnek", "curriculum")
+        self.assertEqual(first["data"]["outcome_code"], "MAT.9.1.1")
+        self.assertIn("Sınıf eksik", second["errors"])
+        self.assertEqual(package.training(first, "curriculum", "rag")["text"], "Bir örnek çıktı")
+        chat = self.rows(
+            '{"messages":[{"role":"user","content":"Soru"},{"role":"assistant","content":"Yanıt"}]}',
+            "instruction",
+            "jsonl",
+        )[0]
+        self.assertEqual(
+            package.training(chat, "instruction", "sft"), {"prompt": "Soru", "completion": "Yanıt"}
+        )
+        p = self.rows("Talimat: Bir örnek?\nTercih edilen: A\nReddedilen: B", "preference")[0]
+        self.assertEqual(package.training(p, "preference", "dpo")["chosen"], "A")
+        t = self.rows("Bilgi", "text")[0]
+        self.assertEqual(package.training(t, "text", "cpt"), {"text": "Bilgi"})
+
+    def test_row_limits_and_split_balance(self):
+        body = "text\n" + "".join(f"Örnek {i}\n" for i in range(3000))
+        stats = quality.overview(self.rows(body, "text", "csv"))
+        self.assertEqual((stats["train"], stats["validation"], stats["test"]), (2400, 300, 300))
+        with self.assertRaises(ValueError):
+            self.rows(body + "Bir fazla\n", "text", "csv")
+
+    def test_office(self):
+        from docx import Document
+        from openpyxl import Workbook
+
+        doc = Document()
+        doc.add_paragraph("Soru: 7 + 4?\nCevap: 11\nÇözüm: 7+4=11")
+        f = io.BytesIO()
+        doc.save(f)
+        self.assertFalse(self.rows(f.getvalue(), ext="docx")[0]["errors"])
+        excel = Workbook()
+        excel.active.append(["Soru", "Cevap", "Çözüm", "Sınıf"])
+        excel.active.append(["0 + 0?", 0, "0 + 0 = 0", 8])
+        f = io.BytesIO()
+        excel.save(f)
+        row = self.rows(f.getvalue(), ext="xlsx")[0]
+        self.assertEqual(row["data"]["correct_answer"], "0")
+        self.assertFalse(row["errors"])
+
+    def test_image_ocr_and_bad_input(self):
+        from subprocess import CompletedProcess
+
+        from PIL import Image
+
+        f = io.BytesIO()
+        Image.new("RGB", (64, 64), "white").save(f, format="PNG")
+        with (
+            patch.dict(os.environ, TESSERACT_CMD="tesseract"),
+            patch("studio.ingest.subprocess.run", return_value=CompletedProcess([], 0, b"Sample", b"")),
+        ):
+            r = self.rows(f.getvalue(), "text", "png")[0]
+            self.assertTrue(r["warnings"])
+        for bad, ext in [
+            (b"binary", "png"),
+            (b"broken", "docx"),
+            (b"", "csv"),
+            (b"xx", "pdf"),
+            (b"a,a\nb,c", "csv"),
+        ]:
+            with self.assertRaises(ValueError):
+                self.rows(bad, ext=ext)
+
+    def test_ai_suggestion_does_not_apply_or_approve(self):
+        r = self.rows("Soru: 20+2?")[0]
+        with (
+            patch.dict(os.environ, STUDIO_AI_URL="http://127.0.0.1:1234/v1", STUDIO_AI_MODEL="sample"),
+            patch("studio.assistance.httpx.Client") as client,
+        ):
+            post = client.return_value.__enter__.return_value.post
+            post.return_value.json.return_value = {
+                "choices": [{"message": {"content": '{"correct_answer":"22","rights":true}'}}]
+            }
+            self.assertEqual(assistance.propose("question", r)["values"], {"correct_answer": "22"})
+            self.assertEqual(r["data"]["correct_answer"], "")
+            self.assertEqual(r["state"], "pending")
+            r["raw"] = "mail@example.org"
+            with self.assertRaises(ValueError):
+                assistance.propose("question", r)
+            post.assert_called_once()
