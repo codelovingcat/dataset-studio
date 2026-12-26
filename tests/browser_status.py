@@ -6,12 +6,42 @@ import socket
 import tempfile
 import threading
 import time
+from pathlib import Path
 from unittest.mock import patch
+from urllib.parse import urlsplit
 
 import uvicorn
 from playwright.sync_api import expect, sync_playwright
 
 from studio.api import create_app
+
+
+def exercise_static_host(browser):
+    """Use the published web/ layout and intercept every request locally."""
+    site = "https://dataset-studio.turkishtechcommunity.com"
+    backend = "https://dataset-studio-ttc.onrender.com/"
+    web = Path(__file__).resolve().parents[1] / "web"
+    for status in (200, 404):
+        page = browser.new_page()
+        assets = set()
+
+        def serve(route):
+            url = route.request.url
+            if url == backend:
+                return route.fulfill(content_type="text/html", body="<h1>FastAPI</h1>")
+            if url == site + "/api/session":
+                return route.fulfill(status=status, path=web / "index.html")
+            path = urlsplit(url).path
+            if path not in {"/", "/mark.svg", "/style.css", "/ui.js", "/batch.js", "/app.js", "/actions.js"}:
+                return route.abort()
+            assets.add(path)
+            return route.fulfill(path=web / (path[1:] or "index.html"))
+
+        page.route("**/*", serve)
+        page.goto(site + "/")
+        page.wait_for_url(backend, timeout=7000)
+        assert {"/style.css", "/ui.js", "/app.js", "/batch.js", "/actions.js"} <= assets
+        page.close()
 
 
 def exercise(page):
@@ -92,13 +122,23 @@ def main():
         try:
             with sync_playwright() as p:
                 browser = p.chromium.launch(executable_path=os.getenv("CHROMIUM_PATH"))
+                exercise_static_host(browser)
                 page = browser.new_page()
                 page.set_default_timeout(5000)
                 for _ in range(100):
                     if server.started:
                         break
                     time.sleep(0.02)
+                # A static host can fall back to HTML with HTTP 200 for a missing API.
+                page.route(
+                    "**/api/session",
+                    lambda route: route.fulfill(status=200, content_type="text/html", body="<html></html>"),
+                    times=1,
+                )
                 page.goto(f"http://127.0.0.1:{sock.getsockname()[1]}")
+                expect(page.get_by_role("heading", name="Dataset Studio açılamadı")).to_be_visible()
+                expect(page.locator("#auth")).to_have_count(0)
+                page.get_by_role("button", name="Yeniden dene").click()
                 exercise(page)
                 browser.close()
                 print("PASS: live status, modal progress, errors, upload and editor round trip")

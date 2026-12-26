@@ -45,7 +45,7 @@ const esc = (s = '') =>
     /[&<>"']/g,
     (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c],
   );
-const brand = `<div class="brand"><img src="/web/mark.svg" alt="">Dataset Studio</div>`;
+const brand = `<div class="brand"><img src="./mark.svg" alt="">Dataset Studio</div>`;
 const date = (s) =>
   new Date(s).toLocaleString('tr-TR', {
     day: 'numeric',
@@ -115,22 +115,33 @@ async function api(url, data = undefined) {
   const upload = data instanceof FormData;
   const res = await fetch('/api/' + url, {
     method: data === undefined ? 'GET' : 'POST',
+    ...(url === 'session' ? { signal: AbortSignal.timeout(90000), cache: 'no-store' } : {}),
     headers: {
       'X-Studio': '1',
       ...(!upload && data !== undefined ? { 'Content-Type': 'application/json' } : {}),
     },
     body: upload ? data : JSON.stringify(data),
   });
-  const info = await res.json().catch(() => ({}));
+  const info = await res.json().catch(() => null);
+  // A static-only deployment may return index.html or 404 for /api/session.
+  // Never submit credentials to that host or redirect a local installation.
+  if (url === 'session' && location.origin === 'https://dataset-studio.turkishtechcommunity.com'
+    && (res.status === 404 || (res.ok && !info && res.headers.get('content-type')?.includes('text/html')))) {
+    location.replace('https://dataset-studio-ttc.onrender.com/');
+    throw Error('Ekip çalışma alanına yönlendiriliyorsun.');
+  }
   if (!res.ok) {
-    if (res.status === 401 && !url.startsWith('auth')) location.reload();
+    if (res.status === 401 && url !== 'session' && !url.startsWith('auth')) location.reload();
     throw Error(
-      typeof info.detail === 'string' ? info.detail : 'Alanları ve yüklediğiniz dosyayı kontrol edin.',
+      typeof info?.detail === 'string' ? info.detail : 'Alanları ve yüklediğiniz dosyayı kontrol edin.',
     );
+  }
+  if (!info || (url === 'session' && typeof info.initial !== 'boolean')) {
+    throw Error('Uygulama sunucusundan geçerli yanıt alınamadı.');
   }
   return info;
 }
-async function perform(fn) {
+async function perform(fn, onError) {
   if (waiting) return;
   waiting = true;
   document.body.classList.add('working');
@@ -147,6 +158,7 @@ async function perform(fn) {
     await fn();
   } catch (err) {
     failed = true;
+    if (onError) return onError(err);
     const alert = errorRegion();
     if (alert) alert.textContent = err.message;
     else notice(err.message, true);
