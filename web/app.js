@@ -126,7 +126,7 @@ async function render() {
          .join('')}${badge(r.details.formats.join(' + ').toUpperCase(), 'purple')}</div>
        <p>${r.details.gate === 'owner_review' ? 'Yönetici kendi hazırladığı ' + esc(r.details.owner_approvals) + ' kaydı onayladı.' : 'Bağımsız inceleme'}</p>
        <details><summary>SHA-256 ve paket içeriği</summary><pre>${esc(r.digest)}\n\n${esc(Object.keys(r.details.files).join('\n'))}</pre></details>
-       ${engineer ? actionbar(btn('transferGuide', 'Aktarım rehberi', 'plug') + btn('run', 'Deney kaydet', 'flask', '', 'data-id="' + r.id + '"') + link('/api/releases/' + r.id + '/zip', 'ZIP indir', 'download', 'primary')) : ''}</section>`,
+       ${engineer ? actionbar(btn('transferGuide', 'Aktarım rehberi', 'plug') + btn('run', 'Deney kaydet', 'flask', '', 'data-id="' + r.id + '"') + link('/api/releases/' + r.id + '/xlsx', 'Onaylı Excel') + link('/api/releases/' + r.id + '/zip', 'ZIP indir', 'download', 'primary')) : ''}</section>`,
             )
             .join('')}</div>`
         : empty(
@@ -357,7 +357,7 @@ function detail() {
         ' kaynak · ' +
         cfg.formats[d.kind].join(' / ').toUpperCase(),
       `<a class="button" href="#prompts/${d.kind}">${icon('book', 17)} Hazır prompt</a>` +
-      link('/api/datasets/' + d.id + '/sheet', 'İnceleme CSV') +
+      link('/api/datasets/' + d.id + '/sheet', 'İnceleme CSV') + link('/api/datasets/' + d.id + '/sheet?format=xlsx', 'Taslak Excel') +
         (write && d.kind === 'question' && d.rows.some(r => r.state === 'pending' && (!r.data.topic || !r.data.subject)) ? btn('inferTopics', 'Konuları otomatik tamamla', 'ai') : '') +
         (write && missingRights ? btn('sourceRights', 'Toplu kaynak izni', 'shield') : '') +
         (write && cfg.ai ? btn('bulk', 'AI ile tamamla', 'ai') : '') +
