@@ -122,7 +122,7 @@ async function api(url, data = undefined) {
     },
     body: upload ? data : JSON.stringify(data),
   });
-  const info = await res.json().catch(() => null);
+  const info = await res.json().catch(() => undefined);
   // A static-only deployment may return index.html or 404 for /api/session.
   // Never submit credentials to that host or redirect a local installation.
   if (url === 'session' && location.origin === 'https://dataset-studio.turkishtechcommunity.com'
@@ -136,6 +136,8 @@ async function api(url, data = undefined) {
       typeof info?.detail === 'string' ? info.detail : 'Alanları ve yüklediğiniz dosyayı kontrol edin.',
     );
   }
+  // A successful void RPC is serialized as JSON null; malformed JSON is not success.
+  if (url !== 'session' && (info === null || res.status === 204)) return {};
   if (!info || (url === 'session' && typeof info.initial !== 'boolean')) {
     throw Error('Uygulama sunucusundan geçerli yanıt alınamadı.');
   }
