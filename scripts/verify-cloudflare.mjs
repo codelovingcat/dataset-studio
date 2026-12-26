@@ -36,8 +36,9 @@ export async function verify(fetcher = fetch, dir = webDir) {
     if(!r.ok || !r.headers.get('content-type')?.includes('application/json'))
       throw Error('HTTP '+r.status+'; JSON session expected');
     const body = await r.json();
-    const ok = body.user === null && typeof body.kinds === 'object' &&
-      body.kinds !== null && typeof body.formats === 'object' && body.formats !== null;
+    const dictionary = value => value !== null && typeof value === 'object' &&
+      !Array.isArray(value) && Object.keys(value).length > 0;
+    const ok = body?.user === null && dictionary(body.kinds) && dictionary(body.formats);
     results.push({file:'api/session',ok,detail:ok?'anonymous API reachable':'invalid session response'});
   } catch(error) {
     results.push({file:'api/session',ok:false,detail:error.message});
