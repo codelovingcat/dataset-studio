@@ -165,6 +165,7 @@ class WorkspaceTests(unittest.TestCase):
         self.assertIn("Yönetici kendi kaydını", self.owner.get("/api/audit").text)
         approved = self.owner.get(path).json()["rows"][0]
         self.assertEqual(approved["reviewer"], approved["owner_approved_by"])
+        self.assertEqual(self.owner.get("/api/datasets").json()[0]["summary"]["owner_approvals"], 1)
         del approved["owner_approved_by"]
         with self.assertRaises(ValueError):
             package.build({"kind": "question"}, [approved], 1)
@@ -177,6 +178,7 @@ class WorkspaceTests(unittest.TestCase):
             revision=2, data=dict(row["data"], topic="Geometri"), rights=True)).is_success)
         edited = self.owner.get(path).json()["rows"][0]
         self.assertNotIn("owner_approved_by", edited)
+        self.assertEqual(self.owner.get("/api/datasets").json()[0]["summary"]["owner_approvals"], 0)
         self.assertEqual(edited["state"], "pending")
         self.assertEqual(self.owner.post(path + "/release", json={"revision": 3}).status_code, 422)
 
@@ -649,6 +651,18 @@ class ProcessingTests(unittest.TestCase):
         self.assertEqual(rows[1]["data"]["topic"], "İntegral")
         raw = "İlk soru bir test mi?\nCevap: Hayır\n2. İkinci soru?"
         self.assertEqual(len(ingest.parse("test.txt", raw.encode(), "question", {})), 2)
+
+    def test_title_variants_require_a_question_boundary(self):
+        for heading in ("Fonksiyonlar", "## Üslü Sayılar", "1. Deneme Sınavı", "Karma Test (8 Soru)"):
+            with self.subTest(heading=heading):
+                raw = heading + "\n1. Bir soru?\n2. İkinci soru?"
+                rows = ingest.parse("test.txt", raw.encode(), "question", {})
+                self.assertEqual(len(rows), 2)
+                self.assertIn(heading, rows[0]["raw"])
+                self.assertEqual(rows[0]["data"]["question_text"], "Bir soru?")
+        for first in ("Fonksiyonlar?", "1. Deneme sınavı", "Anlaşılmayan metin"):
+            raw = first + "\n2. İkinci soru?"
+            self.assertEqual(len(ingest.parse("test.txt", raw.encode(), "question", {})), 2)
 
     def test_blank_template_has_actionable_error(self):
         with self.assertRaisesRegex(ValueError, "Boş şablon"):

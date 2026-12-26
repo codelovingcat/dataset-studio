@@ -61,6 +61,7 @@ def get_dataset(db, did, revision=None):
 
 def serialized(d):
     d["summary"] = overview(inspect(d))
+    d["summary"]["owner_approvals"] = package.owner_approval_count(d["rows"])
     if d.get("archived"):
         d["summary"]["archived"] = True
     rows = [

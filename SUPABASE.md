@@ -1,6 +1,10 @@
 # Dataset Studio ekip kurulumu
 
-Tek proje, tek özel ekip. Yerel SQLite ve klasik PostgreSQL kurulumları bağımsız kalır. Dataset Studio projesine beş migration uygulandı. Dört migration ile çalışan diğer kurulumlarda bu sürümden önce `20261226213606_review_workflow.sql` dosyasını uygula. Bu dosya mevcut RPC imzasını ve erişim kısıtlarını korur, tekrar yükleme denetimi ve yönetici onaylı paket desteği ekler. Önceden uygulanan migration dosyalarını yeniden çalıştırma. Yeni boş bir proje için yalnızca `supabase/migrations` altındaki SQL dosyalarını zaman sırasıyla uygula. `deploy/bootstrap.py` klasik mod içindir.
+Tek proje, tek özel ekip. Yerel SQLite ve klasik PostgreSQL kurulumları bağımsız kalır. Dataset Studio projesine altı migration uygulandı. Dört migration ile çalışan diğer kurulumlarda bu sürümden önce sırasıyla `20261226213606_review_workflow.sql` ve `20261226214057_review_provenance.sql` dosyalarını uygula. Bu güncelleme mevcut RPC imzasını ve erişim kısıtlarını korur, tekrar yükleme denetimi ve yönetici onaylı paket desteği ekler. Önceden uygulanan migration dosyalarını yeniden çalıştırma. Yeni boş bir proje için yalnızca `supabase/migrations` altındaki SQL dosyalarını zaman sırasıyla uygula. `deploy/bootstrap.py` klasik mod içindir.
+
+### Yönetici onayı ve yayın doğrulaması
+
+Özel JSON dosyasını Python sunucusu okur. Tarayıcı yalnızca karar ve kontrol kutularını gönderir. Sunucu, onaylayanın yönetici kimliğiyle eşleştiği ve aynı kaydı hazırladığı onayları sayar. Supabase, bu sayıyı sunucudan gelen sürüm özetinde saklar. Yayın sırasında kayıt revizyonu ilerlemez ve sayaç değişemez. RLS politikası paketin sayısını ve onay türünü kayıtlı revizyonla karşılaştırır. Eski özetlerde eksik sayaç sıfır sayılır.
 
 ## İlk yönetici ve güvenli bağlantı
 

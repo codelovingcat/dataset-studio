@@ -108,6 +108,14 @@ def recover_locks(history, kind, blob):
         raise ValueError("Eski sürümün bölüm kilitleri doğrulanamadı.") from exc
 
 
+def owner_approval_count(rows):
+    return sum(
+        r["state"] == "approved" and bool(r["reviewer"])
+        and r["reviewer"] == r.get("owner_approved_by") and r["reviewer"] in r["editors"]
+        for r in rows
+    )
+
+
 def build(dataset, rows, version, parquet=False):
     if not rows or not any(r["split"] == "train" for r in rows):
         raise ValueError("Eğitim bölümünde en az bir kayıt olmalı.")
@@ -121,7 +129,7 @@ def build(dataset, rows, version, parquet=False):
         for r in rows
     ):
         raise ValueError("Tüm etkin kayıtlar hatasız olmalı ve akademik onay almalı.")
-    owner_count = sum(r["reviewer"] in r["editors"] for r in rows)
+    owner_count = owner_approval_count(rows)
     kind = dataset["kind"]
     modes = FORMATS[kind]
     files = {"records.csv": sheet(rows, kind), "load_release.py": LOADER.encode()}

@@ -154,6 +154,7 @@ def exercise_review(page):
     page.locator("[data-act=demo]").click()
     expect(page.locator("#notice")).to_contain_text("Mevcut set açıldı")
     expect(page).to_have_url(demo_url)
+    expect(page.locator("#records tbody tr")).to_have_count(6)
     page.locator('a.nav[href="#sets"]').click()
     expect(page.locator("#collection tbody tr")).to_have_count(2)
     page.locator('.stats a[href="#review"]').click()

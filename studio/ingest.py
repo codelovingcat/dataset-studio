@@ -456,8 +456,17 @@ TEST_TITLE = re.compile(
 )
 
 
+TOPIC_TITLES = {key(t) for _, t, _ in TOPIC_RULES} | {"uslu_sayilar", "koklu_sayilar"}
+
+
 def question_preamble(text):
     first = re.search(LABELED_QUESTION, text) or re.search(QUESTION, text)
+    # A numbered test title is safe to separate when numbering restarts at question 1.
+    title = re.match(r"[ \t]*\d{1,3}[.)][ \t]+([^\r\n]{1,160})\r?\n", text)
+    if title and TEST_TITLE.fullmatch(title[1].strip()):
+        following = re.compile(QUESTION).search(text, title.end())
+        if following and re.fullmatch(r"(?i)\s*(?:soru\s*)?1\s*[:：.)-]\s*", following[0]):
+            first = following
     if not first or not 0 < first.start() <= 1500:
         return "", {}, text
     prefix = text[:first.start()]
@@ -469,8 +478,14 @@ def question_preamble(text):
         label = re.fullmatch(r"(?i)(ders|konu|sınıf)[ \t]*[:：][ \t]*(.+)", line)
         if label:
             labels[key(label[1])] = label[2]
-        elif len(line) > 160 or not TEST_TITLE.fullmatch(line):
-            return "", {}, text
+        else:
+            line = line.lstrip("# ").strip()
+            if len(line) > 160 or not (
+                TEST_TITLE.fullmatch(line)
+                or (re.fullmatch(r"[\w ·-]+", line) and key(line) in TOPIC_TITLES)
+                or (title and line == title[0].strip() and TEST_TITLE.fullmatch(title[1].strip()))
+            ):
+                return "", {}, text
     return prefix, labels, text[first.start():]
 
 

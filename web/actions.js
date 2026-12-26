@@ -104,8 +104,8 @@ async function upload(data) {
   const result = await api('datasets', data);
   modal.close();
   const route = '#sets/' + result.id;
-  if (location.hash === route) await render();
-  else location.hash = route;
+  if (location.hash !== route) history.pushState(null, '', route);
+  await render();
   notice(
     result.reused ? 'Aynı kaynak zaten var. Mevcut set açıldı, değişiklik yapılmadı.' : result.summary.total + ' kayıt hazırlandı · ' + result.summary.issues + ' kayıtta hata bulundu.',
   );
