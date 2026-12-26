@@ -35,7 +35,7 @@ async function compileCustomSchema(form) {
 function downloadSchemaPart(definition) {
   if(!compiledSchema)throw Error('Önce taslak oluştur.');
   const s=compiledSchema.schema;
-  const body=definition ? JSON.stringify({schema:s,sha256:compiledSchema.schema_sha256},null,2) : compiledSchema.rows.map(r=>JSON.stringify(r)).join('\n')+'\n';
+  const body=definition ? JSON.stringify(s,null,2) : compiledSchema.rows.map(r=>JSON.stringify(r)).join('\n')+'\n';
   const uri=URL.createObjectURL(new Blob([body],{type:definition?'application/json':'application/x-ndjson'}));
   const a=document.createElement('a');a.href=uri;a.download=s.id+'-v'+s.version+(definition?'.schema.json':'.draft.jsonl');a.click();
   setTimeout(()=>URL.revokeObjectURL(uri),1000);
