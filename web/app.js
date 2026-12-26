@@ -122,7 +122,7 @@ async function render() {
          .map(([k, n]) => badge(sections[k] + ' ' + n))
          .join('')}${badge(r.details.formats.join(' + ').toUpperCase(), 'purple')}</div>
        <details><summary>SHA-256 ve paket içeriği</summary><pre>${esc(r.digest)}\n\n${esc(Object.keys(r.details.files).join('\n'))}</pre></details>
-       ${engineer ? actionbar(btn('run', 'Deney kaydet', 'flask', '', 'data-id="' + r.id + '"') + link('/api/releases/' + r.id + '/zip', 'ZIP indir', 'download', 'primary')) : ''}</section>`,
+       ${engineer ? actionbar(btn('transferGuide', 'Aktarım rehberi', 'plug') + btn('run', 'Deney kaydet', 'flask', '', 'data-id="' + r.id + '"') + link('/api/releases/' + r.id + '/zip', 'ZIP indir', 'download', 'primary')) : ''}</section>`,
             )
             .join('')}</div>`
         : empty(

@@ -1096,3 +1096,18 @@ dialog.wide {
 .preparedPrompt { margin-top: 12px; }
 .preparedPrompt textarea { width: 100%; min-height: 160px; resize: vertical; }
 .preparedPrompt[hidden] { display: none; }
+
+/* Two accessible, responsive workflow diagrams. */
+.workflowSection { margin-bottom: 28px; }
+.workflowDiagram { list-style: none; padding: 0; margin: 16px 0; counter-reset: workflow; }
+.workflowDiagram li { counter-increment: workflow; display: flex; align-items: flex-start; gap: 14px; position: relative; border: 1px solid var(--line); border-radius: 12px; padding: 14px; margin-bottom: 22px; }
+.workflowDiagram li:not(:last-child)::after { content: "↓"; position: absolute; top: 100%; left: 33px; height: 22px; color: var(--muted); line-height: 22px; font-size: 18px; }
+.workflowIcon { display: grid; place-items: center; flex: 0 0 40px; height: 40px; background: var(--soft); color: var(--purple); border-radius: 10px; }
+.workflowDiagram h4, .workflowDestinations h4 { margin: 0 0 5px; }
+.workflowDiagram h4::before { content: counter(workflow, decimal-leading-zero) ". "; color: var(--muted); }
+.workflowGuide .workflowDiagram p { margin: 0; line-height: 1.5; }
+.workflowDestinations { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(240px, 100%), 1fr)); gap: 12px; margin: 14px 0; }
+.workflowDestinations .panel { min-width: 0; padding: 14px; }
+.workflowDestinations .button { white-space: normal; }
+.trainingTransfer { border-top: 1px solid var(--line); padding-top: 18px; }
+@media (max-width: 560px) { .workflowDiagram li { padding: 10px; gap: 10px; } .workflowDiagram li:not(:last-child)::after { left: 29px; } }
