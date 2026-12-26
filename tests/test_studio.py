@@ -57,8 +57,8 @@ class WorkspaceTests(unittest.TestCase):
                 response = self.owner.get(path, params={"format": fmt})
                 self.assertEqual(response.status_code, 200)
                 self.assertIn("attachment;", response.headers["content-disposition"])
-            self.assertEqual(self.owner.get(path, params={"format": "html"}).status_code, 422)
-        self.assertEqual(self.owner.get("/api/template/invalid/prompt").status_code, 422)
+            self.assertEqual(self.owner.get(path, params={"format": "html"}).status_code, 400)
+        self.assertEqual(self.owner.get("/api/template/invalid/prompt").status_code, 400)
         engineer = self.member("engineer")
         self.assertEqual(engineer.get("/api/template/text/prompt").status_code, 403)
 
