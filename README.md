@@ -6,6 +6,15 @@ Ham eğitim belgelerini düzenlenebilir kayıtlara dönüştüren, Türkçe aray
 
 Yeni indirmede SQLite varsayılandır. Supabase Auth, özel Storage ve ortak ekip erişimi için [Supabase kurulum rehberini](SUPABASE.md) izle. Bulut ayarları bulunan bir makinede de `python run.py --local` ile SQLite kullanabilirsin. İki ortam arasında otomatik aktarım yapılmaz.
 
+## Ekip yayını
+
+[Dataset Studio](https://dataset-studio.turkishtechcommunity.com/) arayüzü Cloudflare üzerinden açılır. [Python uygulaması](https://dataset-studio-ttc.onrender.com/) arayüzü ve API'yi birlikte sunar. İlk istekte ücretsiz sunucunun açılması zaman alabilir.
+
+- Cloudflare Pages için yayın klasörü `web`. Derleme gerekmiyor. `_worker.js` yalnızca belirlenmiş ekip alanındaki `/api/` isteklerini Python sunucusuna iletir. Önizleme alanlarında ekip erişimi kapalıdır.
+- Workers kullanıyorsan giriş dosyası `web/_worker.js`, statik dosya dizini `web`, statik dosya bağlantısı `ASSETS` olmalı. Yalnızca statik yayınlarda oturum adresi HTML veya 404 döndürürse ekip alanı kullanıcıyı doğrudan Python uygulamasına yönlendirir.
+- Render'da `STUDIO_ORIGIN` sunucunun kendi HTTPS adresidir. Supabase ayarları yalnızca Python sunucusuna aittir. Repo kökünü, ortam dosyalarını veya ham verileri statik dosya olarak yayımlama.
+- Yerel kontroller için `python -m unittest discover`, `node --test tests/cloudflare.mjs` (Node 22.12+) ve Playwright Chromium ile `python -m tests.browser_status` çalıştır.
+
 ## İlk çalıştırma
 
 Windows 11 için 64 bit Python 3.12 önerilir. Proje klasörünü ZIP'ten çıkar, **Baslat.bat** dosyasına çift tıkla. İlk açılış internet bağlantısıyla sanal ortamı ve temel paketleri kurar. Tarayıcı otomatik açılmazsa [yerel uygulamaya git](http://127.0.0.1:8765). Komut penceresini açık tut. Kapatmak için Ctrl+C kullan.

@@ -877,4 +877,6 @@ def create_app(root=None):
         return FileResponse(web / "index.html")
 
     app.mount("/web", StaticFiles(directory=web), name="web")
+    # Match Cloudflare's web/ output root. Keep /web for previously cached HTML.
+    app.mount("/", StaticFiles(directory=web), name="assets")
     return app

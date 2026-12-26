@@ -434,4 +434,12 @@ document.addEventListener('drop', (e) => {
   uploader(false, e.dataTransfer.files[0]);
 });
 addEventListener('hashchange', () => perform(render));
-perform(init);
+function startupError() {
+  shell.innerHTML = `<main class="loading">
+    <h1>Dataset Studio açılamadı</h1>
+    <p role="alert">Uygulama sunucusuna bağlanılamadı. Sunucu başlatılıyorsa bir dakika bekleyip yeniden dene.</p>
+    <button class="primary" type="button">Yeniden dene</button>
+  </main>`;
+  $('button', shell).onclick = () => location.reload();
+}
+perform(init, startupError);
