@@ -105,6 +105,36 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(data[0]["data"]["question_text"], "bad\u000btext")
         book.close()
 
+    def test_approved_excel_preserves_canonical_control_characters(self):
+        from openpyxl import load_workbook
+        from studio import templates
+        from studio.db import sha
+
+        original = "Türkçe\u000bçözüm"
+        data = templates.example("question")
+        data.update(question_text="=1+2", solution=original, source_id="000123")
+        data.pop("split", None)
+        row = dict(data=data, id="row-1", state="approved", split="train",
+                   errors=[], warnings=[], rights=True, reviewer="reviewer",
+                   editors=["author"], method="text", source_sha="source", location="Test")
+        blob, manifest = package.build({"id": "set-1", "kind": "question", "revision": 1}, [row], 1)
+        excel = package.release_xlsx(blob, sha(blob))
+        book = load_workbook(io.BytesIO(excel), data_only=False)
+        headers = [c.value for c in book.active[1]]
+        cells = dict(zip(headers, book.active[2]))
+        self.assertEqual(cells["solution"].value, r"Türkçe\u000Bçözüm")
+        self.assertEqual(cells["question_text"].value, "=1+2")
+        self.assertEqual(cells["question_text"].data_type, "s")
+        self.assertEqual(cells["source_id"].value, "000123")
+        self.assertEqual(cells["review_state"].value, "approved")
+        self.assertIn("solution", cells["xlsx_export_note"].value)
+        book.close()
+        with zipfile.ZipFile(io.BytesIO(blob)) as archive:
+            canonical = json.loads(archive.read("canonical/train.jsonl"))
+            self.assertEqual(canonical["solution"], original)
+        self.assertEqual(row["data"]["solution"], original)
+        self.assertEqual(manifest["records"], 1)
+
     def test_raw_workflow_counts_permissions_archive_and_self_check(self):
         reviewer = self.member("reviewer")
         contributor = self.member("contributor")
