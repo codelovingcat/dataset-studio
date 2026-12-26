@@ -652,6 +652,20 @@ class ProcessingTests(unittest.TestCase):
         raw = "İlk soru bir test mi?\nCevap: Hayır\n2. İkinci soru?"
         self.assertEqual(len(ingest.parse("test.txt", raw.encode(), "question", {})), 2)
 
+    def test_mixed_labels_do_not_mask_subject_topic_or_alias(self):
+        raw = ("TYT Karma Testi\r\nDers: KARMA\r\nKonu: Otomatik\r\n"
+               "Soru 1: Bir üçgenin iç açıları toplamı nedir?\r\n"
+               "Soru 2: Hangi cümlede yazım yanlışı var?\r\n"
+               "Soru 3: Hangisi doğrudur?")
+        rows = ingest.parse("test.txt", raw.encode(), "question", {})
+        self.assertEqual([(r["data"]["subject"], r["data"]["topic"]) for r in rows], [
+            ("Matematik", "Geometri · Üçgenler"), ("Türkçe", "Yazım kuralları"), ("", "")])
+        self.assertIn("Ders: KARMA", rows[0]["raw"])
+        text = "soru;subject;ders;topic;konu\nBir üçgen?;Karma;Matematik;otomatik;Özel konu"
+        record = ingest.parse("test.csv", text.encode(), "question", {})[0]
+        self.assertEqual(record["data"]["topic"], "Özel konu")
+        self.assertEqual(record["inferred_fields"], [])
+
     def test_title_variants_require_a_question_boundary(self):
         for heading in ("Fonksiyonlar", "## Üslü Sayılar", "1. Deneme Sınavı", "Karma Test (8 Soru)"):
             with self.subTest(heading=heading):

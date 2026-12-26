@@ -114,8 +114,13 @@ def record(row, kind, defaults, locator, raw, trigger=""):
     data = {}
     for field in COMMON + SPEC[kind]:
         names = [field, *ALIASES.get(field, "").split("|")]
-        value = next((fields[n] for n in names if fields.get(n)), defaults.get(field))
-        data[field] = clean(value, field)
+        candidates = [fields[n] for n in names if fields.get(n)]
+        candidates.append(defaults.get(field))
+        if kind == "question" and field in ("subject", "topic"):
+            # A mixed test can signal automatic classification in a heading,
+            # a spreadsheet cell, or the upload defaults. Keep real aliases.
+            candidates = [v for v in candidates if v and key(v) not in ("karma", "otomatik")]
+        data[field] = clean(candidates[0] if candidates else "", field)
     data["language"] = data["language"] or "tr"
     if kind == "question" and not data["options"]:
         data["options"] = "\n".join(f"{s.upper()}) {fields[s]}" for s in "abcde" if fields.get(s))
