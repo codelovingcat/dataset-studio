@@ -8,6 +8,7 @@ import zipfile
 from validator import SPLITS
 
 from .db import now, sha
+from .excel import workbook
 from .quality import bind_split, lock_keys
 
 FORMATS = {
@@ -70,6 +71,39 @@ def sheet(rows, kind):
             ]
         )
     return buf.getvalue().encode("utf-8-sig")
+
+def review_xlsx(rows, kind):
+    from .ingest import COMMON, SPEC
+
+    fields = COMMON + SPEC[kind]
+    columns = (*fields, "split", "review_state", "issues", "warnings")
+    records = [
+        (*[r["data"].get(k, "") for k in fields], r.get("split", ""),
+         r.get("state", ""), " | ".join(r.get("errors", [])),
+         " | ".join(r.get("warnings", [])))
+        for r in rows
+    ]
+    return workbook(columns, records, title="Inceleme - TASLAK")
+
+
+def release_xlsx(blob, expected_digest):
+    """Derive Excel only from checksum-verified immutable canonical records."""
+    from training_input import verify
+    from .ingest import COMMON, SPEC
+
+    manifest = verify(blob, expected_digest)
+    fields = COMMON + SPEC[manifest["kind"]]
+    extras = ("id", "source_sha256", "answer_sha256", "location", "method",
+              "approval", "original_checked", "ai_model", "prompt_version")
+    columns = (*fields, "split", "review_state", *extras)
+    records = []
+    with zipfile.ZipFile(io.BytesIO(blob)) as archive:
+        for split in SPLITS:
+            for line in archive.read(f"canonical/{split}.jsonl").splitlines():
+                row = json.loads(line)
+                records.append((*[row.get(k, "") for k in fields], split, "approved",
+                                *[row.get(k, "") for k in extras]))
+    return workbook(columns, records, title="Onayli surum")
 
 
 LOADER = '''"""Run from the extracted package, a mounted Kaggle input or an Azure ML uri_folder."""
