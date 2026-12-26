@@ -233,18 +233,61 @@ function experiment(id) {
   );
   if (id) $('#experiment').elements.release.value = id;
 }
-function guide() {
-  dialog(
-    'Hızlı başlangıç',
-    `<div class="steps">
-    <h3>1. Bir dosyayla başla</h3><p>Ham belgeyi doğrudan yükleyebilir veya aşağıdaki ortak veri hazırlama yöntemini kullanabilirsin.</p>
-    ${read ? preparationSteps + Object.entries(cfg.kinds).map(([k, v]) =>
-      `<details class="preparationHelp"><summary>${esc(v)}</summary>${preparationTools(k)}</details>`).join('') : ''}
-    <p>Ham soru metninde “Soru”, “Cevap” ve “Çözüm” başlıkları kullanabilirsin. Tarama için Tesseract gerekir.</p>
-    <h3>2. Taslakları kontrol et</h3><p>Başlık, seçenek, formül ve sayfa sonlarını asıl belgeyle karşılaştır. Hatalı kayıtları düzelt. Birden fazla belgeyi aynı sette toplayarak ortak tekrar kontrolü yap.</p>
-    <h3>3. Akademik onay al</h3><p>Yönetici ekip davetleri oluşturur. İnceleyen kendi hesabıyla aynı sunucuda oturum açar. Her düzenleme önceki onayı kaldırır.</p>
-    <h3>4. Sürümü indir</h3><p>Yönetici sürümü oluşturur. AI mühendisi ZIP’i indirir, istediği ortamda eğitir ve sonucu Deneyler sayfasına kaydeder.</p></div>`,
-  );
+const reviewSteps = [
+  ['review', 'İnsan kontrolü ve akademik onay', 'Kaynağı karşılaştır, hataları gider. Kendi hazırladığın kaydı onaylayamazsın.'],
+  ['package', 'Onaylı sürüm oluştur', 'Yönetici onaylı kayıtları sabit bir sürüm ve SHA-256 özetiyle paketler.'],
+  ['download', 'Eğitime aktar', 'Sürümler ekranından ZIP dosyasını indir, uygun eğitim ortamına taşı.'],
+];
+function workflowDiagram(steps) {
+  return `<ol class="workflowDiagram">${steps.map(([ic, title, description]) =>
+    `<li><span class="workflowIcon">${icon(ic, 24)}</span><div><h4>${esc(title)}</h4><p>${esc(description)}</p></div></li>`).join('')}</ol>`;
+}
+function trainingDestinations() {
+  const external = (url, name) => `<a class="button" href="${esc(url)}" target="_blank" rel="noopener noreferrer">${icon('arrow', 17)}${esc(name)}</a>`;
+  return `<section id="trainingTransfer" class="trainingTransfer">
+    <h3>Eğitim ve model kullanım ortamları</h3>
+    <p>Onaylı ZIP'i ve Sürümler ekranındaki SHA-256 özetini kullan. Aşağıdaki bağlantılar ilgili ortamı açar; veri yükleme veya eğitim kendiliğinden başlamaz.</p>
+    <div class="workflowDestinations">
+      <section class="panel"><h4>Google Colab</h4><p>Özel notebook'a doğrulanmış ZIP'i yükle; eğitim kodunda uygun train/validation dosyasını kullan.</p>${external('https://colab.research.google.com/', 'Colab’ı aç')}</section>
+      <section class="panel"><h4>Kaggle</h4><p>Onaylı paketi özel veri seti olarak ekle veya mevcut Kaggle CLI aracını kullan. Notebook'tan eğit.</p>${external('https://www.kaggle.com/code', 'Kaggle’ı aç')}</section>
+      <section class="panel"><h4>Azure Machine Learning</h4><p>Doğrulanmış paketi sürümlü veri varlığı olarak kaydet ve eğitim işine bağla.</p>${external('https://ml.azure.com/', 'Azure ML’i aç')}</section>
+      <section class="panel"><h4>Hugging Face / yerel Python</h4><p>training_input.py ile paketi doğrula; uygun formatı DatasetDict veya Python kayıtları olarak yükle.</p>${external('https://huggingface.co/docs/datasets/', 'Datasets rehberini aç')}</section>
+      <section class="panel"><h4>LM Studio</h4><p>Eğitilmiş uyumlu modeli içe aktar ve yerel test/çıkarım yap. Bu akışta veri ZIP'i ile doğrudan model eğitimi yapılmaz.</p>${external('https://lmstudio.ai/docs/app/advanced/import-model', 'Model içe aktarma rehberi')}</section>
+    </div>
+    <p>Test bölümünü eğitimden ayrı tut. RAG çıktısı bilgi erişimi içindir; ağırlık eğitimi değildir. Eğitim sonunda model, yöntem, veri sürümü ve ölçümleri Deneyler ekranına kaydet.</p>
+    <p>${external('https://github.com/codelovingcat/dataset-studio/blob/main/INTEGRATIONS.md', 'Ayrıntılı aktarım rehberi')}</p>
+  </section>`;
+}
+function guide(transferOnly = false) {
+  const externalSteps = [
+    ['download', 'Şablonu indir', 'İçerik türüne uygun CSV veya JSONL şablonunu seç.'],
+    ['folder', 'Ham veriyi hazırla', 'İzinli PDF, Word, Excel veya metin kaynaklarını topla.'],
+    ['copy', 'Hazır promptu kopyala', 'Aynı veri türünün sürümlü kurallarını kullan.'],
+    ['ai', 'Yapay zekâya gönder', 'Ham kaynak + şablon + prompt. Kişisel veya izinsiz verileri paylaşma.'],
+    ['upload', 'Dataset Studio’ya geri yükle', 'Oluşturulan dosyayı indir ve aynı içerik türünde içe aktar.'],
+    ...reviewSteps,
+  ];
+  const directSteps = [
+    ['folder', 'Ham veriyi hazırla', 'PDF, Word, Excel, CSV, JSONL, TXT veya desteklenen görseli seç.'],
+    ['upload', 'Ham dosyayı yükle', 'Yeni veri seti ekranında içerik türünü seç, kaynak ve kullanım iznini belirt.'],
+    ['grid', 'Veriyi hazırla', 'Python dosyayı okur ve kurallarla taslak kayıtlara ayrıştırır. Taranmış belgeler OCR gerektirebilir.'],
+    ['check', 'Taslakları kontrol et', 'Eksik alanları, sayfa geçişlerini ve yanlış ayrıştırılan kayıtları düzelt.'],
+    ...reviewSteps,
+  ];
+  dialog('Dataset Studio kullanım kılavuzu',
+    `<div class="steps workflowGuide">
+    ${!transferOnly && read ? `<section class="workflowSection"><h3>Yöntem 1 — Şablon ve harici yapay zekâ</h3>
+    <p>Ortak veri standardını kullan; şablonu elle doldurmak zorunda değilsin.</p>
+    ${workflowDiagram(externalSteps)}
+    <h4>Veri türünü seç, şablonunu ve promptunu al</h4>
+    ${Object.entries(cfg.kinds).map(([k, v]) => `<details class="preparationHelp"><summary>${esc(v)}</summary>${preparationTools(k)}</details>`).join('')}</section>
+    <section class="workflowSection"><h3>Yöntem 2 — Ham dosyayı doğrudan işle</h3>
+    <p>Harici yapay zekâ kullanmadan mevcut belge ayrıştırma motoruyla veri hazırla.</p>
+    ${workflowDiagram(directSteps)}
+    <p>Ham soru metninde “Soru”, “Cevap” ve “Çözüm” başlıkları ayrıştırmaya yardımcı olur. Çıktı kontrolü zorunludur.</p>
+    ${write ? btn('upload', 'Yeni veri seti', 'upload', 'primary') : ''}</section>` : ''}
+    ${trainingDestinations()}
+    </div>`, true);
 }
 
 async function action(el) {
@@ -265,6 +308,8 @@ async function action(el) {
       return modal.close();
     case 'guide':
       return guide();
+    case 'transferGuide':
+      return guide(true);
     case 'showPrompt': {
       const panel = el.closest('.preparationTools');
       const result = await api('template/' + encodeURIComponent(key) + '/prompt');
