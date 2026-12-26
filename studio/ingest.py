@@ -15,6 +15,8 @@ from threading import Lock
 
 from validator import norm
 
+from .curriculum_alignment import grade_from_heading
+
 LIMIT = 15 * 1024 * 1024
 MAX_UNPACKED = 48_000_000
 MAX_MEMBERS = 2000
@@ -122,6 +124,8 @@ def record(row, kind, defaults, locator, raw, trigger=""):
             candidates = [v for v in candidates if v and key(v) not in ("karma", "otomatik")]
         data[field] = clean(candidates[0] if candidates else "", field)
     data["language"] = data["language"] or "tr"
+    # Explicit structured grade labels such as "6. sınıf" normalize to 6.
+    data["grade"] = grade_from_heading(data["grade"]) if re.fullmatch(r"(?i)(?:1[0-2]|[1-9])\s*\.?\s*s[ıi]n[ıi]f", data["grade"]) else data["grade"]
     if kind == "question" and not data["options"]:
         data["options"] = "\n".join(f"{s.upper()}) {fields[s]}" for s in "abcde" if fields.get(s))
     if kind == "instruction" and isinstance(row.get("messages"), list):
@@ -570,7 +574,13 @@ def parse(name, blob, kind, defaults):
         size += len(raw)
         if len(results) >= MAX_ROWS or size > MAX_CHARS:
             raise ValueError("Tek yüklemede en fazla 3.000 kayıt ve 2 milyon karakter işlenebilir.")
-        results.append(record(row, kind, defaults, loc, raw, method))
+        item = record(row, kind, defaults, loc, raw, method)
+        if kind == "question" and not item["data"]["grade"]:
+            grade = grade_from_heading(Path(name).stem.replace("_", " ").replace("-", " "))
+            if grade:
+                item["data"]["grade"] = grade
+                item["inferred_fields"] = sorted(set(item["inferred_fields"]) | {"grade"})
+        results.append(item)
 
     try:
         if ext in ("csv", "tsv", "json", "jsonl", "xlsx"):
