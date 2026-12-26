@@ -117,6 +117,18 @@ class WorkspaceTests(unittest.TestCase):
         self.assertTrue(self.owner.post("/api/datasets", data={"title": "Yeni test"},
                                        files={"file": ("renamed.txt", raw)}).is_success)
 
+    def test_legacy_summary_uses_existing_counters(self):
+        created = self.owner.post("/api/datasets", data={"demo": True}).json()
+        with sqlite3.connect(Path(self.root) / "studio.sqlite3") as db:
+            legacy = dict(created["summary"])
+            legacy["pending"] = legacy.pop("pending_total")
+            db.execute("UPDATE datasets SET summary=? WHERE id=?", (json.dumps(legacy), created["id"]))
+        with patch("studio.api.get_dataset", side_effect=AssertionError("Must not load old payload")):
+            response = self.owner.get("/api/datasets")
+        self.assertTrue(response.is_success, response.text)
+        self.assertEqual(response.json()[0]["summary"]["pending"], 4)
+        self.assertEqual(response.json()[0]["summary"]["pending_total"], 6)
+
     def test_sessions_and_roles(self):
         self.assertEqual(self.client().get("/api/datasets").status_code, 401)
         self.assertEqual(TestClient(self.app).post("/api/logout").status_code, 403)
@@ -524,6 +536,17 @@ class ProcessingTests(unittest.TestCase):
                                 "question", {"subject": "Matematik", "topic": "Geometri"})[0]
         self.assertEqual(explicit["data"]["topic"], "Geometri")
         self.assertFalse(explicit["inferred_fields"])
+
+    def test_windows_question_headers(self):
+        raw = ("TYT Matematik\r\nKaynak: Sentetik\r\n"
+               "Soru 1. Dikdörtgenin çevresi kaçtır?\r\nCevap: 26\r\n"
+               "Çözüm: 2 × (8 + 5) = 26\r\nSayfa 2\r\n"
+               "Soru 2. Bir üçgenin çevresi kaçtır?\r\nCevap: 15\r\nÇözüm: 3 + 5 + 7 = 15")
+        rows = ingest.parse("windows.txt", raw.encode(), "question", {"subject": "Matematik"})
+        self.assertEqual(len(rows), 2)
+        self.assertNotIn("Sayfa 2", rows[0]["data"]["solution"])
+        self.assertEqual(rows[0]["data"]["question_text"], "Dikdörtgenin çevresi kaçtır?")
+        self.assertEqual(rows[0]["data"]["topic"], "Geometri · Dikdörtgen")
 
     def test_office(self):
         from docx import Document
