@@ -77,7 +77,7 @@ function layout() {
   const nav = (id, ic, count) =>
     `<a href="#${id}" class="nav ${id === area ? 'selected' : ''}">${icon(ic)}${labels[id]}${count ? `<small>${count}</small>` : ''}</a>`;
   shell.innerHTML = `<aside>${brand}<div class="navgroup">Çalışma alanı</div>
-    ${read ? nav('sets', 'database') + nav('review', 'review', sum('pending')) : ''}
+    ${read ? nav('sets', 'database') + nav('review', 'review', sum('pending_total')) : ''}
     ${nav('releases', 'package')}${engineer ? nav('runs', 'flask') : ''}
     <div class="navgroup">Yönetim</div>
     ${nav('team', 'users')}${owner ? nav('audit', 'clock') : ''}${nav('connect', 'plug')}
@@ -250,7 +250,7 @@ async function render() {
 }
 function home() {
   const rev = area === 'review';
-  const list = rev ? sets.filter((s) => s.summary.pending) : sets;
+  const list = rev ? sets.filter((s) => s.summary.pending_total) : sets;
   $('#main').innerHTML =
     heading(
       rev ? 'İnceleme' : 'Veri setleri',
@@ -334,7 +334,7 @@ function detail() {
   const d = active,
     st = d.summary;
   page = 0;
-  filter = area === 'review' ? 'pending' : '';
+  filter = area === 'review' ? (st.issues ? 'issues' : 'pending') : '';
   search = '';
   $('#main').innerHTML =
     `<a class="back" href="#${area}">${icon('back', 16)} ${labels[area]}</a>` +
