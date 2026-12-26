@@ -360,6 +360,7 @@ function detail() {
       link('/api/datasets/' + d.id + '/sheet', 'İnceleme CSV') +
         (write && d.kind === 'question' && d.rows.some(r => r.state === 'pending' && (!r.data.topic || !r.data.subject)) ? btn('inferTopics', 'Konuları otomatik tamamla', 'ai') : '') +
         (write && missingRights ? btn('sourceRights', 'Toplu kaynak izni', 'shield') : '') +
+        (write && d.kind === 'question' && d.rows.some(r => r.state === 'pending' && r.rights && (!r.data.topic || !r.data.subject)) ? btn('topicBatch', 'Toplu konu sınıflandırma', 'ai') : '') +
         (write && cfg.ai ? btn('bulk', 'AI ile tamamla', 'ai') : '') +
         (write ? btn('append', 'Dosya ekle', 'plus') : '') +
         (owner && !(sets.find(s => s.id === d.id)?.versions) && !d.rows.some(r => r.state === 'approved') ? btn('archiveDraft', 'Taslağı sil', 'x', 'deny') : '') +
