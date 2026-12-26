@@ -379,6 +379,8 @@ async function action(el) {
     case 'upload':
     case 'append':
       return uploader(act === 'append');
+    case 'topicBatch':
+      return topicBatchDialog();
     case 'inferTopics': {
       const result = await api(setUrl('infer-topics'), { revision: active.revision });
       return refresh(result.changed + ' kayıt otomatik tamamlandı · ' + result.missing + ' kayıt konu incelemesi bekliyor.');
@@ -547,6 +549,12 @@ async function send(form) {
       const result = await api(setUrl('source-rights'), { revision: active.revision, source_id: obj.source_id, source_type: obj.source_type, permission_basis: obj.permission_basis, confirm:true });
       return refresh(result.changed + ' kaydın kaynak izni kaydedildi.');
     }
+    case 'topicExport':
+      return exportTopicBatch(form);
+    case 'topicImport':
+      return previewTopicBatch(form);
+    case 'topicApply':
+      return applyTopicBatch(form);
     case 'requestBatch':
       return requestBatch(form);
     case 'acceptBatch':
