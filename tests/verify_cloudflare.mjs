@@ -28,5 +28,8 @@ test('detects stale assets, redirects and invalid session responses',async()=>{
     },dir);
     assert.ok(result.every(r=>!r.ok));
     assert.equal(result.find(r=>r.file==='index.html').detail,'HTTP 302');
+    result=await verify(async(url)=>new URL(url).pathname==='/api/session'
+      ?Response.json({user:null,kinds:[],formats:[]}):new Response('stale'),dir);
+    assert.equal(result.find(r=>r.file==='api/session').ok,false);
   } finally { await rm(dir,{recursive:true,force:true}); }
 });
