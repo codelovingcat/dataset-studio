@@ -7,7 +7,7 @@ const values = (form) => Object.fromEntries(new FormData(form));
 let proposed = {},
   edited = false;
 const preparationSteps = `<ol class="prepareSteps">
-  <li>İçerik türüne uygun CSV veya JSONL şablonunu indir.</li>
+  <li>İçerik türüne uygun CSV, Excel (XLSX) veya JSONL şablonunu indir.</li>
   <li>Ham kaynak dosyanı ve şablonu kullandığın yapay zekâya birlikte ekle.</li>
   <li>Hazır promptu kopyala, yapay zekâya yapıştır ve veri dosyasını oluşturmasını iste.</li>
   <li>Oluşturulan dosyayı indirip Dataset Studio'ya aynı içerik türüyle geri yükle.</li>
@@ -16,7 +16,7 @@ const preparationSteps = `<ol class="prepareSteps">
 function preparationTools(kind) {
   const path = '/api/template/' + encodeURIComponent(kind);
   return `<section class="preparationTools">
-    <div class="actions">${link(path, 'Boş CSV şablonu')}${link(path + '?format=jsonl', 'JSONL örneği')}${link(path + '?format=csv-example', 'Dolu CSV örneği')}</div>
+    <div class="actions">${link(path, 'Boş CSV şablonu')}${link(path + '?format=jsonl', 'JSONL örneği')}${link(path + '?format=csv-example', 'Dolu CSV örneği')}${link(path + '?format=xlsx', 'Boş Excel şablonu')}${link(path + '?format=xlsx-example', 'Dolu Excel örneği')}</div>
     <p>Boş CSV yalnızca başlıkları içerir. Denemek için dolu örneği indir. Kendi dosyanı doğrudan da yükleyebilirsin.</p>
     ${btn('showPrompt', 'Hazır promptu göster', 'book', '', 'data-key="' + esc(kind) + '"')}
     <div class="preparedPrompt" hidden>
