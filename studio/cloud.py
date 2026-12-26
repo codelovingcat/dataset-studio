@@ -218,7 +218,7 @@ class Cloud:
         if revision is not None and revision != d["revision"]:
             raise HTTPException(409, "Bu set değişti. Sayfayı yenileyin.")
         data = json.loads(self.read(user, d.pop("entry")))
-        d.update(rows=data["rows"], locks=data["locks"])
+        d.update(rows=data["rows"], locks=data["locks"], lock_version=data.get("lock_version", 0))
         d["summary"] = overview(inspect(d))
         return d
 

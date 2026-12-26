@@ -8,6 +8,7 @@ import zipfile
 from validator import SPLITS
 
 from .db import now, sha
+from .quality import bind_split, lock_keys
 
 FORMATS = {
     "question": ["sft", "grpo"],
@@ -92,6 +93,19 @@ if __name__ == "__main__":
     manifest = json.loads((root / "manifest.json").read_text(encoding="utf-8"))
     print({f:len(load_dataset(root,f)) for f in manifest["formats"]})
 '''
+
+
+def recover_locks(history, kind, blob):
+    """Read only canonical rows of a digest-verified, Studio-created legacy release."""
+    try:
+        with zipfile.ZipFile(io.BytesIO(blob)) as archive:
+            for split in SPLITS:
+                with archive.open(f"canonical/{split}.jsonl") as stream:
+                    for line in stream:
+                        item = json.loads(line)
+                        bind_split(history, lock_keys(kind, item["id"], item), split)
+    except (zipfile.BadZipFile, KeyError, TypeError, json.JSONDecodeError) as exc:
+        raise ValueError("Eski sürümün bölüm kilitleri doğrulanamadı.") from exc
 
 
 def build(dataset, rows, version, parquet=False):

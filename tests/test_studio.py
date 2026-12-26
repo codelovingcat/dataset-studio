@@ -1,6 +1,7 @@
 import io
 import json
 import os
+import sqlite3
 import tempfile
 import unittest
 import zipfile
@@ -173,6 +174,104 @@ class WorkspaceTests(unittest.TestCase):
         self.assertTrue(any("sızıntı" in error for error in edited["errors"]))
         self.assertEqual(engineer.get(url + "/zip").content, archive)
         self.assertTrue(self.owner.get("/api/audit").json())
+
+    def test_published_row_stays_locked_across_edits_and_legacy_upgrade(self):
+        reviewer = self.member("reviewer")
+        src = b"soru,cevap,cozum,split\nBir?,A1,Bir,test\nIki?,A2,Iki,train\n"
+        created = self.owner.post(
+            "/api/datasets",
+            data={"subject": "Ders", "topic": "Konu", "rights": True},
+            files={"file": ("q.csv", src)},
+        )
+        path = "/api/datasets/" + created.json()["id"]
+        first, second = self.owner.get(path).json()["rows"]
+
+        def approve(rev, *ids):
+            return reviewer.post(
+                path + "/review",
+                json={"ids": ids, "revision": rev, "decision": "approved", "checked": True},
+            )
+
+        def release(rev):
+            return self.owner.post(path + "/release", json={"revision": rev})
+
+        def edit(rev, text, split):
+            payload = {
+                "revision": rev,
+                "data": dict(first["data"], question_text=text),
+                "rights": True,
+                "split": split,
+            }
+            result = self.owner.post(path + "/edit/" + first["id"], json=payload)
+            self.assertTrue(result.is_success, result.text)
+            return self.owner.get(path).json()["rows"][0]
+
+        self.assertTrue(approve(1, first["id"], second["id"]).is_success)
+        v1 = release(2).json()["id"]
+        url = "/api/releases/" + v1 + "/zip"
+        original = self.owner.get(url).content
+        # Recreate a pre-upgrade payload without rewriting its immutable release.
+        with sqlite3.connect(Path(self.root) / "studio.sqlite3") as db:
+            old = json.loads(db.execute("SELECT payload FROM datasets").fetchone()[0])
+            old.pop("lock_version")
+            old["locks"] = {k: v for k, v in old["locks"].items() if not k.startswith("row:")}
+            db.execute("UPDATE datasets SET payload=?", (json.dumps(old),))
+        self.assertTrue(edit(2, "Yeni soru?", "train")["errors"])
+        self.assertFalse(approve(3, first["id"]).is_success)
+        self.assertEqual(release(3).status_code, 422)
+        self.assertEqual(edit(3, "Başka metin?", "")["split"], "test")
+        self.assertTrue(approve(4, first["id"]).is_success)
+        v2 = release(5)
+        self.assertTrue(v2.is_success, v2.text)
+        self.assertEqual(self.owner.get(url).content, original)
+        self.assertTrue(edit(5, "Üçüncü metin?", "validation")["errors"])
+        self.assertEqual(release(6).status_code, 422)
+        self.assertEqual(len(self.owner.get("/api/releases").json()), 2)
+
+    def test_multiline_import_edit_ai_storage_and_jsonl(self):
+        reviewer = self.member("reviewer")
+        code = "\nif x:\r\n    print('a  b')  \r\n\t# 𝑥² − π\r\n"
+        source = json.dumps({"question_text": code, "correct_answer": "a  b"})
+        created = self.owner.post(
+            "/api/datasets",
+            data={"subject": "Kod", "topic": "Python", "rights": True},
+            files={"file": ("x.jsonl", source.encode())},
+        )
+        path = "/api/datasets/" + created.json()["id"]
+        row = self.owner.get(path).json()["rows"][0]
+        self.assertEqual(row["data"]["question_text"], code)
+        changed = "    # çıktı\n" + code
+        edit = {"revision": 1, "rights": True, "data": dict(row["data"], question_text=changed)}
+        self.assertTrue(self.owner.post(path + "/edit/" + row["id"], json=edit).is_success)
+        with patch.dict(os.environ, STUDIO_AI_URL="http://localhost:1234/v1", STUDIO_AI_MODEL="mock"):
+            ai = TestClient(
+                create_app(self.root), headers={"X-Studio": "1"}, cookies=self.owner.cookies
+            )
+            with patch("studio.assistance.httpx.Client") as http:
+                post = http.return_value.__enter__.return_value.post
+                response = {"choices": [{"message": {"content": json.dumps({"solution": code})}}]}
+                post.return_value.json.return_value = response
+                suggested = ai.post(path + "/suggest/" + row["id"], json={"revision": 2}).json()[
+                    "values"
+                ]
+            self.assertEqual(suggested["solution"], code)
+            filled = ai.post(path + "/fill", json={"revision": 2, "changes": {row["id"]: suggested}})
+            self.assertTrue(filled.is_success, filled.text)
+        stored = self.owner.get(path).json()["rows"][0]["data"]
+        self.assertEqual(stored["question_text"], changed)
+        self.assertEqual(stored["solution"], code)
+        reviewed = reviewer.post(
+            path + "/review",
+            json={"ids": [row["id"]], "revision": 3, "decision": "approved", "checked": True},
+        )
+        self.assertTrue(reviewed.is_success, reviewed.text)
+        rid = self.owner.post(path + "/release", json={"revision": 4}).json()["id"]
+        with zipfile.ZipFile(
+            io.BytesIO(self.owner.get("/api/releases/" + rid + "/zip").content)
+        ) as archive:
+            self.assertEqual(json.loads(archive.read("canonical/train.jsonl"))["solution"], code)
+            sft = json.loads(archive.read("sft/train.jsonl"))
+            self.assertEqual(sft, {"prompt": changed, "completion": code + "\nSonuç: a  b"})
 
     def test_scan_needs_original_confirmation(self):
         from subprocess import CompletedProcess
