@@ -427,23 +427,30 @@ def create_app(root=None):
             return db.all("""SELECT a.*,m.name,d.title FROM audit_events a JOIN members m ON m.id=a.member_id
                              LEFT JOIN datasets d ON d.id=a.dataset_id ORDER BY a.happened DESC LIMIT 300""")
 
+    def upgrade_summary(summary):
+        # Old summaries already contain disjoint rejected, erroneous and
+        # approved-without-errors counts. Derive ready pending without reading
+        # any processed snapshot or writing a new dataset revision.
+        if "pending_total" not in summary:
+            summary["pending_total"] = summary["pending"]
+            summary["pending"] = max(0, summary["total"] - summary["rejected"]
+                                     - summary["issues"] - summary["approved"])
+        return summary
+
     @app.get("/api/datasets")
     def datasets(archived: bool = False, user=allow(READER)):
         require(not archived or user["role"] == "owner", "Arşiv yöneticiye özeldir.", 403)
         if cloud:
             data = [d for d in cloud.rpc(user, "datasets") if bool(d["summary"].get("archived")) == archived]
             for d in data:
-                if "pending_total" not in d["summary"]:
-                    d["summary"] = cloud.load(user, d["id"])["summary"]
+                d["summary"] = upgrade_summary(d["summary"])
             return data
         with store.open() as db:
             data = db.all("""SELECT d.id,d.title,d.kind,d.revision,d.updated_at,d.summary,m.name,
                          (SELECT count(*) FROM releases WHERE dataset_id=d.id) AS versions
                          FROM datasets d JOIN members m ON m.id=d.author ORDER BY d.updated_at DESC""")
             for d in data:
-                d["summary"] = json.loads(d["summary"])
-                if "pending_total" not in d["summary"]:
-                    d["summary"] = get_dataset(db, d["id"])["summary"]
+                d["summary"] = upgrade_summary(json.loads(d["summary"]))
         return [d for d in data if bool(d["summary"].get("archived")) == archived]
 
     @app.get("/api/template/{kind}")
