@@ -1,0 +1,698 @@
+import csv
+import io
+import json
+import os
+import secrets
+import threading
+import time
+from collections import defaultdict
+from importlib.util import find_spec
+from pathlib import Path
+from urllib.parse import urlsplit
+
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+
+from . import assistance, ingest, package
+from .db import Store, check_password, now, password, sha, uid
+from .quality import LABELS, inspect, overview
+
+ROOT = Path(__file__).resolve().parents[1]
+OWNER = ("owner",)
+WRITER = ("owner", "contributor")
+REVIEW = ("owner", "reviewer")
+READER = (*WRITER, "reviewer")
+ENGINEER = ("owner", "engineer")
+ROLES = {
+    "owner": "Yönetici",
+    "contributor": "Hazırlayan",
+    "reviewer": "İnceleyen",
+    "engineer": "AI mühendisi",
+}
+DEMO = """ders;konu;soru;cevap;çözüm;zorluk
+Matematik;Üslü ifadeler;2³ kaçtır?;8;2 × 2 × 2 = 8.;Kolay
+Matematik;Denklemler;2x + 6 = 18 ise x kaçtır?;6;İki taraftan 6 çıkarınca 2x = 12 olur. İkiye bölersek x = 6.;Orta
+Matematik;Oran;Bir saatte 60 km yol alan araç aynı hızla 3 saatte kaç km gider?;180;Yol, hız ile zamanın çarpımıdır. 60 × 3 = 180 km.;Kolay
+Matematik;Kesirler;1/2 ile 1/4 toplamı kaçtır?;3/4;Ortak paydayı 4 seçelim. 2/4 + 1/4 = 3/4.;Orta
+Matematik;Tam sayılar;18 + 9?;28;18 ile 9 toplanır.;Kolay
+Matematik;Denklemler;3x = 21 ise x kaçtır?;7;;Kolay
+"""
+
+
+def require(ok, message, code=400):
+    if not ok:
+        raise HTTPException(code, message)
+
+
+def dump(obj):
+    return json.dumps(obj, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+
+
+def get_dataset(db, did, revision=None):
+    d = db.one("SELECT * FROM datasets WHERE id=?", did)
+    require(d, "Veri seti bulunamadı.", 404)
+    require(revision is None or d["revision"] == revision, "Bu set değişti. Sayfayı yenileyin.", 409)
+    d.update(json.loads(d.pop("payload")))
+    d["summary"] = overview(inspect(d))
+    return d
+
+
+def save(db, d, advance=True):
+    d["summary"] = overview(inspect(d))
+    d["revision"] += int(advance)
+    d["updated_at"] = now()
+    rows = [
+        {k: v for k, v in r.items() if k not in {"errors", "warnings", "number", "keys", "split"}}
+        for r in d["rows"]
+    ]
+    body = dump({"rows": rows, "locks": d["locks"]})
+    require(len(body) < 32_000_000, "Veri seti çok büyük. Yeni bir set oluşturun.")
+    db.sql(
+        "UPDATE datasets SET revision=?, updated_at=?, payload=?, summary=? WHERE id=?",
+        d["revision"],
+        d["updated_at"],
+        body,
+        dump(d["summary"]),
+        d["id"],
+    )
+
+
+def locate(d, rid):
+    r = next((x for x in d["rows"] if x["id"] == rid), None)
+    require(r, "Kayıt bulunamadı.", 404)
+    return r
+
+
+def as_file(body, name, media):
+    return Response(
+        content=body, media_type=media, headers={"Content-Disposition": f'attachment; filename="{name}"'}
+    )
+
+
+class Auth(BaseModel):
+    name: str = Field("", max_length=80)
+    login: str = Field(min_length=3, max_length=100)
+    password: str = Field(min_length=10, max_length=200)
+    invite: str = Field("", max_length=250)
+
+
+class Version(BaseModel):
+    revision: int
+    parquet: bool = False
+
+
+class Edit(Version):
+    data: dict[str, str]
+    rights: bool
+    split: str = Field("", max_length=20)
+    ai_used: bool = False
+
+
+class ApplySuggestions(Version):
+    changes: dict[str, dict[str, str]] = Field(min_length=1, max_length=10)
+
+
+class Decision(Version):
+    decision: str
+    ids: list[str] = Field(min_length=1, max_length=3000)
+    note: str = Field("", max_length=800)
+    checked: bool = False
+    original_checked: bool = False
+
+
+class Run(BaseModel):
+    model: str = Field(min_length=1, max_length=140)
+    platform: str = Field(min_length=1, max_length=80)
+    strategy: str = Field(min_length=1, max_length=120)
+    checkpoint: str = Field("", max_length=250)
+    metrics: str = Field("", max_length=1000)
+
+
+def create_app(root=None):
+    app = FastAPI(title="Dataset Studio", docs_url=None, redoc_url=None, openapi_url=None)
+    store = Store(root)
+    web = ROOT / "web"
+    origin = os.getenv("STUDIO_ORIGIN", "").rstrip("/")
+    challenge = os.getenv("STUDIO_SETUP_CODE", "")
+    if origin and (not origin.startswith("https://") or len(challenge) < 20):
+        raise RuntimeError("HTTPS için STUDIO_ORIGIN ve güçlü bir STUDIO_SETUP_CODE gerekli.")
+    failures = defaultdict(list)
+    lock = threading.Lock()
+    parquet_enabled = bool(find_spec("pyarrow"))
+    ai = os.getenv("STUDIO_AI_MODEL") if os.getenv("STUDIO_AI_URL") else None
+
+    @app.middleware("http")
+    async def boundary(request, call_next):
+        host = request.headers.get("host", "")
+        if (origin and host != urlsplit(origin).netloc) or (
+            not origin and request.url.hostname not in ("localhost", "127.0.0.1", "testserver", "::1")
+        ):
+            return JSONResponse({"detail": "Geçersiz sunucu adresi."}, 403)
+        if request.method not in ("GET", "HEAD"):
+            if request.headers.get("x-studio") != "1" or request.headers.get(
+                "origin", origin or "http://" + host
+            ) != (origin or "http://" + host):
+                return JSONResponse({"detail": "İstek kaynağı doğrulanamadı."}, 403)
+            if "content-length" not in request.headers:
+                return JSONResponse({"detail": "İstek boyutu gerekli."}, 411)
+            if (
+                not request.headers.get("content-length", "0").isdigit()
+                or int(request.headers.get("content-length", 0)) > ingest.LIMIT + 100000
+            ):
+                return JSONResponse({"detail": "Dosya 15 MB sınırını aşıyor."}, 413)
+        response = await call_next(request)
+        response.headers["Cache-Control"] = "no-store"
+        response.headers["Content-Security-Policy"] = (
+            "default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'"
+        )
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        return response
+
+    @app.exception_handler(ValueError)
+    async def bad_data(request, exc):
+        return JSONResponse({"detail": str(exc)[:300]}, 422)
+
+    def actor(request: Request):
+        with store.open() as db:
+            user = db.one(
+                """SELECT m.id,m.name,m.role FROM sessions s JOIN members m ON m.id=s.member_id
+                             WHERE s.token=? AND s.expires_at>? AND m.active=1""",
+                sha(request.cookies.get("studio", "")),
+                int(time.time()),
+            )
+        require(user, "Giriş gerekli.", 401)
+        return user
+
+    def allow(roles):
+        def permitted(user=Depends(actor)):
+            require(user["role"] in roles, "Bu işlem için yetkiniz yok.", 403)
+            return user
+
+        return Depends(permitted)
+
+    @app.get("/api/session")
+    def session(request: Request):
+        with store.open() as db:
+            initial = not db.one("SELECT id FROM members LIMIT 1")
+        try:
+            user = actor(request)
+        except HTTPException:
+            user = None
+        return dict(
+            initial=initial,
+            protected=bool(challenge),
+            user=user,
+            roles=ROLES,
+            labels=LABELS,
+            kinds=ingest.KINDS,
+            formats=package.FORMATS,
+            ai=ai if user else None,
+            ai_host=urlsplit(os.getenv("STUDIO_AI_URL", "")).hostname if user and ai else None,
+            prompt=assistance.VERSION,
+            parquet=parquet_enabled,
+            postgres=bool(store.url),
+        )
+
+    @app.post("/api/auth/{mode}")
+    def authenticate(mode: str, body: Auth, request: Request):
+        login = body.login.strip().casefold()
+        require(len(login) >= 3, "Kullanıcı adı en az 3 karakter olmalı.")
+        key = request.client.host if request.client else "local"
+        with lock:
+            failures[key] = [t for t in failures[key] if t > time.time() - 60]
+            require(len(failures[key]) < 15, "Bir dakika sonra tekrar deneyin.", 429)
+            failures[key].append(time.time())
+        with store.open(True) as db:
+            user = db.one("SELECT * FROM members WHERE login=? AND active=1", login)
+            if mode == "login":
+                require(
+                    user and check_password(body.password, user["password_hash"]),
+                    "Kullanıcı adı veya parola hatalı.",
+                    401,
+                )
+            else:
+                require(mode == "join" and body.name.strip(), "Adınızı yazın.")
+                if db.one("SELECT id FROM members LIMIT 1"):
+                    invite = db.one(
+                        "SELECT * FROM invites WHERE token=? AND expires_at>?",
+                        sha(body.invite),
+                        int(time.time()),
+                    )
+                    require(invite, "Geçerli bir ekip daveti gerekiyor.", 403)
+                    role = invite["role"]
+                    db.sql("DELETE FROM invites WHERE token=?", invite["token"])
+                else:
+                    require(
+                        not challenge
+                        or secrets.compare_digest(challenge.encode(), body.invite.encode()),
+                        "Kurulum kodu geçersiz.",
+                        403,
+                    )
+                    role = "owner"
+                require(
+                    not db.one("SELECT id FROM members WHERE login=?", login),
+                    "Bu kullanıcı adı kullanımda.",
+                    409,
+                )
+                user = dict(id=uid(), name=body.name.strip(), role=role)
+                db.sql(
+                    "INSERT INTO members VALUES(?,?,?,?,?,?,?)",
+                    user["id"],
+                    user["name"],
+                    login,
+                    password(body.password),
+                    role,
+                    1,
+                    now(),
+                )
+                db.audit(user, "Üyelik oluşturuldu", ROLES[role])
+            token = db.login(user)
+            with lock:
+                if failures[key]:
+                    failures[key].pop()
+            db.audit(user, "Oturum açıldı", user["name"])
+        response = JSONResponse({"ok": True})
+        response.set_cookie(
+            "studio", token, max_age=43200, httponly=True, secure=bool(origin), samesite="strict"
+        )
+        return response
+
+    @app.post("/api/logout")
+    def logout(request: Request):
+        with store.open(True) as db:
+            db.sql("DELETE FROM sessions WHERE token=?", sha(request.cookies.get("studio", "")))
+        response = JSONResponse({"ok": True})
+        response.delete_cookie("studio")
+        return response
+
+    @app.get("/api/team")
+    def team(user=Depends(actor)):
+        with store.open() as db:
+            return db.all("SELECT id,name,role,active,created_at FROM members ORDER BY created_at")
+
+    @app.post("/api/invite/{role}")
+    def invite(role: str, user=allow(OWNER)):
+        require(role in ROLES and role != "owner", "Geçersiz rol.")
+        code = secrets.token_urlsafe(24)
+        with store.open(True) as db:
+            db.sql(
+                "INSERT INTO invites VALUES(?,?,?,?)",
+                sha(code),
+                role,
+                int(time.time()) + 86400,
+                user["id"],
+            )
+            db.audit(user, "Davet oluşturuldu", ROLES[role])
+        return {"code": code}
+
+    @app.post("/api/team/{mid}/toggle")
+    def toggle(mid: str, user=allow(OWNER)):
+        with store.open(True) as db:
+            require(
+                mid != user["id"] and db.one("SELECT id FROM members WHERE id=? AND role<>'owner'", mid),
+                "Bu üye devre dışı bırakılamaz.",
+            )
+            db.sql("UPDATE members SET active=1-active WHERE id=?", mid)
+            db.sql("DELETE FROM sessions WHERE member_id=?", mid)
+            db.audit(user, "Üye durumu değişti", mid)
+        return {"ok": True}
+
+    @app.get("/api/audit")
+    def audit(user=allow(OWNER)):
+        with store.open() as db:
+            return db.all("""SELECT a.*,m.name,d.title FROM audit_events a JOIN members m ON m.id=a.member_id
+                             LEFT JOIN datasets d ON d.id=a.dataset_id ORDER BY a.happened DESC LIMIT 300""")
+
+    @app.get("/api/datasets")
+    def datasets(user=allow(READER)):
+        with store.open() as db:
+            data = db.all("""SELECT d.id,d.title,d.kind,d.revision,d.updated_at,d.summary,m.name,
+                         (SELECT count(*) FROM releases WHERE dataset_id=d.id) AS versions
+                         FROM datasets d JOIN members m ON m.id=d.author ORDER BY d.updated_at DESC""")
+            for d in data:
+                d["summary"] = json.loads(d["summary"])
+        return data
+
+    @app.get("/api/template/{kind}")
+    def template(kind: str, user=allow(READER)):
+        require(kind in ingest.KINDS, "Tür geçersiz.")
+        buf = io.StringIO()
+        csv.writer(buf, delimiter=";").writerow([*ingest.SPEC[kind], *ingest.COMMON, "split"])
+        return as_file(buf.getvalue().encode("utf-8-sig"), kind + ".csv", "text/csv")
+
+    @app.post("/api/datasets")
+    def upload(
+        title: str = Form("", max_length=140),
+        kind: str = Form("question"),
+        file: UploadFile | None = File(None),
+        answer_key: UploadFile | None = File(None),
+        demo: bool = Form(False),
+        rights: bool = Form(False),
+        source: str = Form("", max_length=500),
+        subject: str = Form("", max_length=150),
+        topic: str = Form("", max_length=250),
+        grade: str = Form("", max_length=4),
+        curriculum_version: str = Form("", max_length=80),
+        did: str = Form(""),
+        revision: int = Form(0),
+        user=allow(WRITER),
+    ):
+        if demo:
+            require(not did, "Örnek veriyi yeni bir sette açın.")
+            name, blob, title, kind, source, rights = (
+                "ornek.csv",
+                DEMO.encode(),
+                "TYT Matematik · Örnek",
+                "question",
+                "Özgün alıştırma",
+                True,
+            )
+        else:
+            require(file and file.filename, "Dosya seçin.")
+            name, blob = (
+                Path(file.filename.replace("\\", "/")).name[:240],
+                file.file.read(ingest.LIMIT + 1),
+            )
+        ref = source.strip() or name
+        rows = ingest.parse(
+            name,
+            blob,
+            kind,
+            dict(
+                source_ref=ref,
+                subject=subject,
+                topic=topic,
+                grade=grade,
+                curriculum_version=curriculum_version,
+            ),
+        )
+        supplemental = None
+        if answer_key and answer_key.filename:
+            require(
+                not demo and kind == "question",
+                "Cevap anahtarı yalnızca soru setlerinde kullanılabilir.",
+            )
+            key_name = Path(answer_key.filename.replace("\\", "/")).name[:240]
+            key_blob = answer_key.file.read(ingest.LIMIT + 1)
+            require(
+                len(blob) + len(key_blob) <= ingest.LIMIT,
+                "İki dosyanın toplamı 15 MB sınırını aşmamalı.",
+            )
+            ingest.match_answers(rows, key_name, key_blob)
+            supplemental = (uid(), key_name, sha(key_blob), key_blob)
+        sid, checksum = uid(), sha(blob)
+        for r in rows:
+            r.update(
+                rights=rights,
+                source_sha=checksum,
+                source=sid,
+                editors=[user["id"]],
+                answer_sha=supplemental[2] if supplemental else "",
+            )
+        with store.open(True) as db:
+            if did:
+                d = get_dataset(db, did, revision)
+                require(kind == d["kind"], "Aynı türde dosya ekleyin.")
+                require(
+                    not db.one("SELECT id FROM sources WHERE dataset_id=? AND digest=?", did, checksum),
+                    "Bu dosya daha önce eklendi.",
+                    409,
+                )
+                require(
+                    len(rows) + len(d["rows"]) <= ingest.MAX_ROWS,
+                    "Bir sette en fazla 3.000 kayıt olabilir.",
+                )
+            else:
+                did = uid()
+                title = title.strip() or Path(name).stem[:140]
+                db.sql(
+                    "INSERT INTO datasets VALUES(?,?,?,?,?,?,?,?,?)",
+                    did,
+                    title,
+                    kind,
+                    user["id"],
+                    now(),
+                    now(),
+                    0,
+                    "{}",
+                    "{}",
+                )
+                d = dict(id=did, kind=kind, rows=[], locks={}, revision=0)
+            d["rows"].extend(rows)
+            db.sql(
+                "INSERT INTO sources VALUES(?,?,?,?,?,?,?)",
+                sid,
+                did,
+                name,
+                checksum,
+                blob,
+                user["id"],
+                now(),
+            )
+            if supplemental:
+                key_id, key_name, key_sha, key_blob = supplemental
+                require(
+                    not db.one("SELECT id FROM sources WHERE dataset_id=? AND digest=?", did, key_sha),
+                    "Cevap anahtarı daha önce eklendi.",
+                    409,
+                )
+                db.sql(
+                    "INSERT INTO sources VALUES(?,?,?,?,?,?,?)",
+                    key_id,
+                    did,
+                    key_name,
+                    key_sha,
+                    key_blob,
+                    user["id"],
+                    now(),
+                )
+            save(db, d)
+            db.audit(user, "Kaynak eklendi", f"{name} · {len(rows)} kayıt", did)
+        return {"id": did, "summary": d["summary"]}
+
+    @app.get("/api/datasets/{did}")
+    def dataset(did: str, user=allow(READER)):
+        with store.open() as db:
+            d = get_dataset(db, did)
+            d.pop("locks")
+            d["sources"] = db.all(
+                "SELECT id,name,digest,created_at FROM sources WHERE dataset_id=?", did
+            )
+            return d
+
+    @app.get("/api/source/{sid}")
+    def original(sid: str, user=allow(READER)):
+        with store.open() as db:
+            s = db.one("SELECT name,content FROM sources WHERE id=?", sid)
+            require(s, "Kaynak bulunamadı.", 404)
+            ext = Path(s["name"]).suffix.lower()
+            return as_file(s["content"], "source-" + sid[:8] + ext, "application/octet-stream")
+
+    @app.get("/api/source/{sid}/preview/{page}")
+    def preview(sid: str, page: int, user=allow(READER)):
+        with store.open() as db:
+            s = db.one("SELECT name,content FROM sources WHERE id=?", sid)
+        require(s, "Kaynak bulunamadı.", 404)
+        return Response(ingest.preview(s["name"], s["content"], page), media_type="image/png")
+
+    @app.get("/api/datasets/{did}/sheet")
+    def review_sheet(did: str, user=allow(READER)):
+        with store.open() as db:
+            d = get_dataset(db, did)
+            return as_file(package.sheet(d["rows"], d["kind"]), "review-" + did[:8] + ".csv", "text/csv")
+
+    @app.post("/api/datasets/{did}/edit/{rid}")
+    def edit(did: str, rid: str, body: Edit, user=allow(WRITER)):
+        with store.open(True) as db:
+            d = get_dataset(db, did, body.revision)
+            r = locate(d, rid)
+            require(
+                body.data.keys() == r["data"].keys()
+                and all(len(v) <= 24000 for v in body.data.values()),
+                "Alan listesi veya uzunluğu hatalı.",
+            )
+            data = {k: ingest.clean(v) for k, v in body.data.items()}
+            r.update(
+                data=data,
+                rights=body.rights,
+                split_hint=body.split,
+                state="pending",
+                reviewer=None,
+                note="",
+                original_checked=False,
+            )
+            if body.ai_used and ai:
+                r["ai"] = dict(model=ai, prompt=assistance.VERSION)
+            if user["id"] not in r["editors"]:
+                r["editors"].append(user["id"])
+            save(db, d)
+            db.audit(user, "Kayıt düzenlendi", rid, did)
+        return {"ok": True}
+
+    @app.post("/api/datasets/{did}/suggest/{rid}")
+    def suggest(did: str, rid: str, body: Version, user=allow(WRITER)):
+        with store.open(True) as db:
+            d = get_dataset(db, did, body.revision)
+            r = locate(d, rid)
+            require(r["rights"] and ai, "Kaynak izni ve AI bağlantısı gerekli.")
+            db.audit(user, "AI önerisi istendi", rid, did)
+        return assistance.propose(d["kind"], r)
+
+    @app.post("/api/datasets/{did}/fill")
+    def fill(did: str, body: ApplySuggestions, user=allow(WRITER)):
+        require(ai, "Model ayarı gerekli.")
+        with store.open(True) as db:
+            d = get_dataset(db, did, body.revision)
+            permitted = {"subject", "topic"}
+            if d["kind"] == "question":
+                permitted.update(("correct_answer", "solution"))
+            for rid, patch in body.changes.items():
+                r = locate(d, rid)
+                require(
+                    r["state"] == "pending" and r["rights"] and patch and patch.keys() <= permitted,
+                    "Yalnızca izinli taslaklardaki eksik alanlar tamamlanabilir.",
+                )
+                for k, v in patch.items():
+                    require(
+                        not r["data"][k] and 0 < len(v) <= 12000 and ingest.clean(v),
+                        "Mevcut alanın üzerine yazılamaz. Öneriyi kontrol edin.",
+                    )
+                    r["data"][k] = ingest.clean(v)
+                if user["id"] not in r["editors"]:
+                    r["editors"].append(user["id"])
+                r.update(ai=dict(model=ai, prompt=assistance.VERSION), note="", reviewer=None)
+            save(db, d)
+            db.audit(user, "Eksik alanlar dolduruldu", ", ".join(body.changes), did)
+        return {"ok": True}
+
+    @app.post("/api/datasets/{did}/review")
+    def decide(did: str, body: Decision, user=allow(REVIEW)):
+        require(body.decision in ("approved", "rejected", "pending"), "Karar geçersiz.")
+        if body.decision == "rejected":
+            require(body.note.strip(), "Ret gerekçesini yazın.")
+        with store.open(True) as db:
+            d = get_dataset(db, did, body.revision)
+            selected = set(body.ids)
+            records = [r for r in d["rows"] if r["id"] in selected]
+            require(len(selected) == len(records), "Kayıt bulunamadı.")
+            for r in records:
+                if body.decision == "approved":
+                    require(
+                        r["method"] != "OCR" or body.original_checked,
+                        "OCR metnini asıl görselle karşılaştırıp doğrulayın.",
+                    )
+                    require(
+                        user["id"] not in r["editors"],
+                        "Kendi hazırladığınız kaydı onaylayamazsınız.",
+                        403,
+                    )
+                    require(
+                        r["state"] == "pending" and not r["errors"] and body.checked,
+                        "Önce hataları giderip akademik kontrolü doğrulayın.",
+                    )
+                r["original_checked"] = bool(body.decision == "approved" and body.original_checked)
+                r.update(
+                    state=body.decision,
+                    note=body.note.strip(),
+                    reviewer=user["id"] if body.decision != "pending" else None,
+                )
+            save(db, d)
+            db.audit(
+                user,
+                {"approved": "Onaylandı", "rejected": "Reddedildi", "pending": "Yeniden açıldı"}[
+                    body.decision
+                ],
+                f"{len(records)} kayıt · {body.note.strip()} · {', '.join(sorted(selected))}",
+                did,
+            )
+        return {"ok": True}
+
+    @app.post("/api/datasets/{did}/release")
+    def publish(did: str, body: Version, user=allow(OWNER)):
+        with store.open(True) as db:
+            d = get_dataset(db, did, body.revision)
+            version = db.one("SELECT count(*) AS n FROM releases WHERE dataset_id=?", did)["n"] + 1
+            require(
+                not db.one(
+                    "SELECT id FROM releases WHERE dataset_id=? AND revision=?", did, body.revision
+                ),
+                "Bu sürüm zaten paketlendi.",
+                409,
+            )
+            require(not body.parquet or parquet_enabled, "Parquet için pyarrow kurulmalı.")
+            rows = [r for r in d["rows"] if r["state"] != "rejected"]
+            blob, manifest = package.build(d, rows, version, body.parquet)
+            for r in rows:
+                for key in r["keys"]:
+                    d["locks"][key] = r["split"]
+            save(db, d, advance=False)
+            release = uid()
+            db.sql(
+                "INSERT INTO releases VALUES(?,?,?,?,?,?,?,?,?)",
+                release,
+                did,
+                version,
+                d["revision"],
+                now(),
+                sha(blob),
+                dump(manifest),
+                blob,
+                user["id"],
+            )
+            db.audit(user, "Sürüm oluşturuldu", f"v{version} · {len(rows)} kayıt", did)
+        return {"id": release}
+
+    @app.get("/api/releases")
+    def releases(user=Depends(actor)):
+        with store.open() as db:
+            result = db.all("""SELECT r.id,r.dataset_id,r.revision,r.version,r.details,r.digest,r.created_at,d.title,d.kind
+                               FROM releases r JOIN datasets d ON d.id=r.dataset_id ORDER BY r.created_at DESC""")
+            for item in result:
+                item["details"] = json.loads(item["details"])
+            return result
+
+    @app.get("/api/releases/{release}/zip")
+    def download(release: str, user=allow(ENGINEER)):
+        with store.open(True) as db:
+            item = db.one("SELECT * FROM releases WHERE id=?", release)
+            require(item, "Sürüm bulunamadı.", 404)
+            require(sha(item["content"]) == item["digest"], "Dosya özeti uyuşmadı.", 409)
+            db.audit(user, "Paket indirildi", release, item["dataset_id"])
+        return as_file(
+            item["content"], f"dataset-{release[:8]}-v{item['version']}.zip", "application/zip"
+        )
+
+    @app.get("/api/experiments")
+    def experiments(user=allow(ENGINEER)):
+        with store.open() as db:
+            return db.all("""SELECT e.*,m.name,r.version,d.title FROM experiments e JOIN members m ON m.id=e.member_id
+             JOIN releases r ON r.id=e.release_id JOIN datasets d ON d.id=r.dataset_id ORDER BY e.created_at DESC""")
+
+    @app.post("/api/releases/{release}/experiment")
+    def experiment(release: str, body: Run, user=allow(ENGINEER)):
+        with store.open(True) as db:
+            item = db.one("SELECT dataset_id FROM releases WHERE id=?", release)
+            require(item, "Sürüm bulunamadı.", 404)
+            db.sql(
+                "INSERT INTO experiments VALUES(?,?,?,?,?,?,?,?,?)",
+                uid(),
+                release,
+                user["id"],
+                now(),
+                body.model,
+                body.platform,
+                body.strategy,
+                body.checkpoint,
+                body.metrics,
+            )
+            db.audit(user, "Deney kaydedildi", body.model, item["dataset_id"])
+        return {"ok": True}
+
+    @app.get("/")
+    def home():
+        return FileResponse(web / "index.html")
+
+    app.mount("/web", StaticFiles(directory=web), name="web")
+    return app

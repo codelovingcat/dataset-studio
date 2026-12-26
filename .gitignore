@@ -20,3 +20,17 @@ models/
 *.pdf
 *.safetensors
 *.pt
+*.db*
+*.sqlite*
+*.docx
+*.log
+*.ipynb
+*.egg-info/
+*.ods
+.DS_Store
+*.tsv
+*.png
+*.jpg
+*.jpeg
+*.webp
+.ruff_cache/
