@@ -371,7 +371,7 @@ TOPIC_RULES = (
     ("Matematik", "Geometri · Dikdörtgen", r"\bdikd[öo]rtgen\w*"),
     ("Matematik", "Geometri · Üçgenler", r"\b[üu][çc]gen\w*"),
     ("Matematik", "Geometri · Çember ve daire", r"\b(?:[çc]ember|daire|yar[ıi][çc]ap)\w*"),
-    ("Matematik", "Olasılık", r"\b(?:olas[ıi]l[ıi]k|ihtimal)\w*"),
+    ("Matematik", "Olasılık", r"\b(?:olas[ıi]l[ıi][kğg]|ihtimal)\w*"),
     ("Matematik", "Aritmetik ortalama", r"\b(?:aritmetik\s+ortalama|ortalamas[ıi])\w*"),
     ("Matematik", "Fonksiyonlar", r"\bfonksiyon\w*|\bf\s*\(\s*x\s*\)"),
     ("Matematik", "Yüzde problemleri", r"%\s*\d|\by[üu]zde\w*|\bindirim\w*"),
@@ -399,6 +399,9 @@ def infer_question_metadata(data):
     subject = data.get("subject", "")
     hits = [(s, t) for s, t, pattern in TOPIC_RULES
             if (not subject or key(subject) == key(s)) and pattern.search(question)]
+    # A function expression can also match the elementary equation heuristic.
+    if any(t == "Fonksiyonlar" for _, t in hits):
+        hits = [(s, t) for s, t in hits if t != "Birinci dereceden denklemler"]
     if len(hits) != 1:
         return {}
     inferred_subject, topic = hits[0]
@@ -422,8 +425,10 @@ def blocks(text, kind):
             raise ValueError("Kayıt çok uzun. İçeriği daha küçük parçalara bölün.")
         original = part
         if kind == "question":
-            part = QUESTION_HEADER.sub("", part).strip()
-            if not part:
+            cleaned = QUESTION_HEADER.sub("", part)
+            if cleaned != part:
+                part = cleaned.strip("\r\n")
+            if not part.strip():
                 continue
         fields = {}
         if kind == "text":
