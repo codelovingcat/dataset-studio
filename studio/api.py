@@ -19,7 +19,7 @@ from pydantic import BaseModel, Field
 from . import assistance, ingest, package
 from .cloud import Cloud, identifier
 from .db import Store, check_password, now, password, sha, uid
-from .quality import LABELS, inspect, overview
+from .quality import LABELS, bind_split, inspect, lock_keys, overview
 
 ROOT = Path(__file__).resolve().parents[1]
 OWNER = ("owner",)
@@ -67,7 +67,7 @@ def serialized(d):
         {k: v for k, v in r.items() if k not in {"errors", "warnings", "number", "keys", "split"}}
         for r in d["rows"]
     ]
-    body = dump({"rows": rows, "locks": d["locks"]})
+    body = dump({"rows": rows, "locks": d["locks"], "lock_version": d.get("lock_version", 0)})
     require(len(body) < 32_000_000, "Veri seti çok büyük. Yeni bir set oluşturun.")
     return body
 
@@ -84,6 +84,28 @@ def save(db, d, advance=True):
         dump(d["summary"]),
         d["id"],
     )
+
+
+def restore_history(db, cloud, user, d, count):
+    """One-time upgrade on the owner's next publish, without changing old ZIPs."""
+    if not count or d.get("lock_version") == 1:
+        return
+    did = d["id"]
+    if cloud:
+        releases = [x for x in cloud.rpc(user, "releases") if x["dataset_id"] == did]
+    else:
+        releases = db.all("SELECT id, digest FROM releases WHERE dataset_id=?", did)
+    require(len(releases) == count, "Önceki sürümler doğrulanamadı.", 409)
+    for item in releases:
+        if cloud:
+            blob = cloud.read(user, cloud.rpc(user, "download", target=item["id"]))
+        else:
+            blob = db.one("SELECT content FROM releases WHERE id=? AND dataset_id=?", item["id"], did)[
+                "content"
+            ]
+        require(sha(blob) == item["digest"], "Eski sürümün dosya özeti uyuşmadı.", 409)
+        package.recover_locks(d["locks"], d["kind"], blob)
+    inspect(d)
 
 
 def locate(d, rid):
@@ -625,7 +647,14 @@ def create_app(root=None):
                 and all(len(v) <= 24000 for v in body.data.values()),
                 "Alan listesi veya uzunluğu hatalı.",
             )
-            data = {k: ingest.clean(v) for k, v in body.data.items()}
+            # Legacy snapshots have no row key. Preserve an unambiguous match before
+            # editing even a rejected row. The owner verifies history at publication.
+            if d["locks"] and not d.get("lock_version"):
+                keys = lock_keys(d["kind"], rid, r["data"])
+                matches = {d["locks"][k] for k in keys if k in d["locks"]}
+                if len(matches) == 1:
+                    d["locks"].setdefault("row:" + rid, matches.pop())
+            data = {k: ingest.clean(v, k) for k, v in body.data.items()}
             r.update(
                 data=data,
                 rights=body.rights,
@@ -674,10 +703,10 @@ def create_app(root=None):
                 )
                 for k, v in patch.items():
                     require(
-                        not r["data"][k] and 0 < len(v) <= 12000 and ingest.clean(v),
+                        not r["data"][k].strip() and 0 < len(v) <= 12000 and v.strip(),
                         "Mevcut alanın üzerine yazılamaz. Öneriyi kontrol edin.",
                     )
-                    r["data"][k] = ingest.clean(v)
+                    r["data"][k] = ingest.clean(v, k)
                 if user["id"] not in r["editors"]:
                     r["editors"].append(user["id"])
                 r.update(ai=dict(model=ai, prompt=assistance.VERSION), note="", reviewer=None)
@@ -754,11 +783,12 @@ def create_app(root=None):
                     409,
                 )
             require(not body.parquet or parquet_enabled, "Parquet için pyarrow kurulmalı.")
+            restore_history(db, cloud, user, d, version - 1)
             rows = [r for r in d["rows"] if r["state"] != "rejected"]
-            blob, manifest = package.build(d, rows, version, body.parquet)
             for r in rows:
-                for key in r["keys"]:
-                    d["locks"][key] = r["split"]
+                bind_split(d["locks"], r["keys"], r["split"])
+            blob, manifest = package.build(d, rows, version, body.parquet)
+            d["lock_version"] = 1
             if cloud:
                 release = identifier()
                 cloud.save(

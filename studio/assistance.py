@@ -59,10 +59,11 @@ def propose(kind, record):
             "Modelden geçerli sonuç alınamadı. Bağlantıyı, modeli ve JSON desteğini kontrol edin."
         ) from exc
     values = {
-        k: clean(result[k])
+        k: clean(result[k], k)
         for k in fields
         if isinstance(result.get(k), str)
         and 0 < len(result[k]) <= 12000
-        and clean(result[k]) != record["data"][k]
+        and result[k].strip()
+        and clean(result[k], k) != record["data"][k]
     }
     return dict(values=values, model=model, prompt=VERSION)

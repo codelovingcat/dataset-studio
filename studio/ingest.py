@@ -7,15 +7,18 @@ import os
 import re
 import shutil
 import subprocess
-import unicodedata
 import uuid
 import zipfile
+import zlib
 from pathlib import Path
 from threading import Lock
 
 from validator import norm
 
 LIMIT = 15 * 1024 * 1024
+MAX_UNPACKED = 48_000_000
+MAX_MEMBERS = 2000
+CHUNK = 64 * 1024
 MAX_ROWS = 3000
 MAX_CHARS = 2_000_000
 PDF_LOCK = Lock()  # PDFium is not thread-safe.
@@ -85,14 +88,18 @@ def key(v):
     return re.sub(r"[^a-z0-9]+", "_", v).strip("_")
 
 
-def clean(v):
+def clean(v, field=None):
+    """Only metadata is normalized. Training content is never a fingerprint."""
     if v is None:
         return ""
     if isinstance(v, dict):
         v = "\n".join(f"{a}) {b}" for a, b in v.items())
     if isinstance(v, list):
         v = "\n".join(map(str, v))
-    return "\n".join(norm(line) for line in str(v).replace("\x00", "").splitlines()).strip()
+    value = str(v)
+    if "\x00" in value:
+        raise ValueError("Metin geçersiz bir NUL karakteri içeriyor.")
+    return norm(value) if field in COMMON else value
 
 
 def record(row, kind, defaults, locator, raw, trigger=""):
@@ -104,7 +111,8 @@ def record(row, kind, defaults, locator, raw, trigger=""):
     data = {}
     for field in COMMON + SPEC[kind]:
         names = [field, *ALIASES.get(field, "").split("|")]
-        data[field] = next((fields[n] for n in names if fields.get(n)), clean(defaults.get(field)))
+        value = next((fields[n] for n in names if fields.get(n)), defaults.get(field))
+        data[field] = clean(value, field)
     data["language"] = data["language"] or "tr"
     if kind == "question" and not data["options"]:
         data["options"] = "\n".join(f"{s.upper()}) {fields[s]}" for s in "abcde" if fields.get(s))
@@ -133,13 +141,59 @@ def record(row, kind, defaults, locator, raw, trigger=""):
     )
 
 
+def member_size(info, compressed, budget):
+    """Verify the complete stream. ZipExtFile.read() stops at the reported file_size."""
+    total = crc = 0
+    decoder = (
+        zlib.decompressobj(-zlib.MAX_WBITS) if info.compress_type == zipfile.ZIP_DEFLATED else None
+    )
+    for offset in range(0, len(compressed), CHUNK):
+        block = compressed[offset : offset + CHUNK]
+        while block:
+            if decoder is None:
+                data, block = block, b""
+            else:
+                data = decoder.decompress(block, min(CHUNK, budget - total + 1))
+                if decoder.unused_data:
+                    raise ValueError("Sıkıştırılmış dosyada beklenmeyen veri var.")
+                block = decoder.unconsumed_tail
+            total += len(data)
+            if total > budget:
+                raise ValueError("Belgenin açılmış boyutu çok büyük.")
+            crc = zlib.crc32(data, crc)
+    if (decoder is not None and not decoder.eof) or total != info.file_size or crc != info.CRC:
+        raise ValueError("Belge bütünlüğü doğrulanamadı.")
+    return total
+
+
 def unpack_guard(blob):
-    with zipfile.ZipFile(io.BytesIO(blob)) as archive:
-        files = archive.infolist()
-        if len(files) > 2000 or sum(f.file_size for f in files) > 48_000_000:
-            raise ValueError("Belgenin açılmış boyutu çok büyük.")
-        if any(f.flag_bits & 1 for f in files):
-            raise ValueError("Parolalı belgeler desteklenmiyor.")
+    # Bound the central directory before ZipFile allocates objects for all entries.
+    if len(blob) > LIMIT or blob.count(zipfile.stringCentralDir) > MAX_MEMBERS:
+        raise ValueError("Belge çok büyük veya çok fazla dosya içeriyor.")
+    stream = io.BytesIO(blob)
+    remaining = MAX_UNPACKED
+    try:
+        with zipfile.ZipFile(stream) as archive:
+            files = archive.infolist()
+            if not files or len(files) > MAX_MEMBERS or len({f.filename for f in files}) != len(files):
+                raise ValueError("Belgede geçersiz veya yinelenen dosya adı var.")
+            for info in files:
+                if info.flag_bits & 1:
+                    raise ValueError("Parolalı belgeler desteklenmiyor.")
+                if info.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
+                    raise ValueError("Belgenin sıkıştırma biçimi desteklenmiyor.")
+                if info.file_size > remaining:
+                    raise ValueError("Belgenin açılmış boyutu çok büyük.")
+                # Let zipfile validate the local header, filename and overlap. The
+                # caller-owned stream is now positioned at the compressed payload.
+                with archive.open(info):
+                    start = stream.tell()
+                    payload = memoryview(blob)[start : start + info.compress_size]
+                    if len(payload) != info.compress_size:
+                        raise ValueError("Eksik belge.")
+                    remaining -= member_size(info, payload, remaining)
+    except (zipfile.BadZipFile, zlib.error, NotImplementedError, EOFError) as exc:
+        raise ValueError("Belge arşivi doğrulanamadı.") from exc
 
 
 def check_headers(header):
@@ -183,9 +237,9 @@ def table(blob, ext):
             sep = csv.Sniffer().sniff(source[:8192], delimiters=",;\t|").delimiter
         except csv.Error:
             sep = max(",;\t|", key=source.splitlines()[0].count)
-        yield from rows(csv.reader(io.StringIO(source), delimiter=sep, strict=True))
+        yield from rows(csv.reader(io.StringIO(source, newline=""), delimiter=sep, strict=True))
     elif ext == "jsonl":
-        for i, line in enumerate(source.splitlines(), 1):
+        for i, line in enumerate(io.StringIO(source, newline=""), 1):
             if line.strip():
                 yield json.loads(line), f"Satır {i}"
     else:
@@ -264,53 +318,85 @@ def pages(blob, ext):
         raise ValueError("Bu dosya uzantısı desteklenmiyor.")
 
 
-QUESTION = r"(?im)(?=^[ \t]*(?:(?:soru|question)\s*(?:\d+\s*)?[:.)-]|\d{1,4}[.)]\s+))"
+QUESTION = r"(?im)^[ \t]*(?:(?:soru|question)[ \t]*(?:\d+[ \t]*)?[:：.)-]|\d{1,4}[.)][ \t]+)"
+LABELED_QUESTION = r"(?im)^[ \t]*soru[ \t]*(?:\d+[ \t]*)?[:：]"
 MARK = re.compile(
-    r"(?im)^\s*(ders|konu|sınıf|soru(?:\s*\d+)?|cevap|doğru cevap|çözüm|ipucu|kazanım|öğrenme çıktısı|yanıt|talimat|tercih edilen|reddedilen)\s*[:：]\s*"
+    r"(?im)^[ \t]*(ders|konu|sınıf|soru(?:[ \t]*\d+)?|cevap|doğru cevap|çözüm|ipucu|kazanım|öğrenme çıktısı|yanıt|talimat|tercih edilen|reddedilen)[ \t]*[:：][ \t]?"
 )
 
 
-def blocks(text, kind):
-    text = unicodedata.normalize("NFC", text).replace("\r\n", "\n").strip()
-    if not text:
-        return
+def sections(text, kind):
+    # Scan line starts once per pattern. Whitespace in a marker cannot span lines.
     pattern = {
         "question": QUESTION,
-        "curriculum": r"(?m)(?=^[A-ZÇİĞÖŞÜ]{2,10}\.\d+\.\d+)",
-        "instruction": r"(?im)(?=^Talimat\s*:)",
-        "preference": r"(?im)(?=^Talimat\s*:)",
+        "curriculum": r"(?m)^[A-ZÇİĞÖŞÜ]{2,10}\.\d+\.\d+",
+        "instruction": r"(?im)^[ \t]*Talimat[ \t]*[:：]",
+        "preference": r"(?im)^[ \t]*Talimat[ \t]*[:：]",
     }.get(kind)
-    if kind == "question" and re.search(r"(?im)^soru\s*\d*\s*:", text):
-        pattern = r"(?im)(?=^soru\s*\d*\s*:)"
-    parts = (
-        re.split(pattern, text) if pattern and re.search(pattern, text) else re.split(r"\n\s*\n", text)
-    )
-    for part in parts:
-        part = part.strip()
-        if not part:
+    if kind == "question" and re.search(LABELED_QUESTION, text):
+        pattern = LABELED_QUESTION
+    start = 0
+    if pattern and re.search(pattern, text):
+        for m in re.finditer(pattern, text):
+            # Leading lesson/topic labels belong to the first question.
+            if (
+                start == 0
+                and kind == "question"
+                and all(
+                    not line.strip() or re.match(r"(?i)^[ \t]*(?:ders|konu|sınıf)[ \t]*[:：]", line)
+                    for line in io.StringIO(text[: m.start()])
+                )
+            ):
+                continue
+            if m.start() > start:
+                yield text[start : m.start()].removesuffix("\n").removesuffix("\r")
+            start = m.start()
+    else:
+        for m in re.finditer(r"\r?\n[ \t]*\r?\n", text):
+            yield text[start : m.start()]
+            start = m.end()
+    yield text[start:]
+
+
+def blocks(text, kind):
+    for part in sections(text, kind):
+        if not part.strip():
             continue
+        if len(part) > 48000:
+            raise ValueError("Kayıt çok uzun. İçeriği daha küçük parçalara bölün.")
         fields = {}
         if kind == "text":
             fields["text"] = part
         else:
             matches = list(MARK.finditer(part))
-            content = part[: matches[0].start()].strip() if matches else part
-            if content:
-                fields[SPEC[kind][0]] = re.sub(r"^\d+[.)]\s+", "", content)
+            content = (
+                part[: matches[0].start()].removesuffix("\n").removesuffix("\r") if matches else part
+            )
+            if content.strip():
+                fields[SPEC[kind][0]] = re.sub(r"^[ \t]*\d+[.)][ \t]+", "", content)
             for i, m in enumerate(matches):
                 name = re.sub(r"_?\d+$", "", key(m[1]))
-                value = part[m.end() : matches[i + 1].start() if i + 1 < len(matches) else None].strip()
+                end = matches[i + 1].start() if i + 1 < len(matches) else None
+                value = part[m.end() : end]
+                if end is not None:
+                    value = value.removesuffix("\n").removesuffix("\r")
+                value = re.sub(r"^\r?\n", "", value)
                 fields[name] = value
             if kind == "curriculum":
-                match = re.match(r"^([A-ZÇİĞÖŞÜ]{2,10}(?:\.\d+){2,})\.?\s+(.+)", part, re.S)
+                match = re.match(
+                    r"^([A-ZÇİĞÖŞÜ]{2,10}(?:\.\d+){2,})\.?(?:[ \t]+|\r?\n)(.+)", part, re.S
+                )
                 if match:
                     fields.update(outcome_code=match[1], learning_outcome=match[2])
             if kind == "question":
                 field = "soru" if "soru" in fields else "question_text"
                 q = fields.get(field, "")
-                choices = re.search(r"(?:^|\s)A[.)]\s*", q)
+                choices = re.search(r"(?<!\S)A[.)]", q)
                 if choices and re.search(r"\sB[.)]", q):
-                    fields[field], fields["options"] = q[: choices.start()], q[choices.start() :]
+                    fields[field], fields["options"] = (
+                        q[: choices.start()].rstrip(),
+                        q[choices.start() :],
+                    )
         yield fields, part
 
 

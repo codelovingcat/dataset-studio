@@ -73,7 +73,7 @@ function editRow(id) {
       k,
       r.data[k],
       (write ? '' : 'readonly ') + 'maxlength="24000"',
-      mainFields.includes(k) && !['correct_answer', 'unit', 'hint'].includes(k),
+      mainFields.includes(k),
     );
   }
   const notes = (list, cl) =>
@@ -131,9 +131,17 @@ function editRow(id) {
     if (img.complete && img.naturalWidth) confirmScan.disabled = false;
   }
   const f = $('#edit').elements;
+  // HTML parsing discards the first newline of textarea content. Assign the
+  // value directly and keep its original line endings for unchanged fields.
+  for (const k of mainFields) setContent(f[k], r.data[k]);
   f.split.value = Object.hasOwn(sections, r.split_hint) ? r.split_hint : '';
   f.rights.disabled = f.split.disabled = !write;
   $('#edit').oninput = () => (edited = true);
+}
+function setContent(control, raw) {
+  control.value = raw;
+  control.originalText = raw;
+  control.displayText = control.value;
 }
 async function refresh(message) {
   const old = [filter, search, page],
@@ -267,7 +275,7 @@ async function action(el) {
       const f = $('#edit').elements;
       for (const [k, v] of Object.entries(proposed)) {
         if (f['pick_' + k].checked) {
-          f[k].value = v;
+          setContent(f[k], v);
           aiUsed = edited = true;
         }
       }
@@ -375,7 +383,10 @@ async function send(form) {
     case 'acceptBatch':
       return acceptBatch(form);
     case 'edit': {
-      const data = Object.fromEntries(Object.keys(current.data).map((k) => [k, f[k].value]));
+      const data = Object.fromEntries(Object.keys(current.data).map((k) => {
+        const { value, displayText, originalText } = f[k];
+        return [k, value === displayText ? originalText : value];
+      }));
       await api(setUrl('edit/' + current.id), {
         revision: active.revision,
         data,

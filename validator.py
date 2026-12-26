@@ -3,7 +3,6 @@ import argparse
 import csv
 import hashlib
 import json
-import re
 import unicodedata
 from pathlib import Path
 
@@ -47,7 +46,7 @@ def validate(records, kind):
             value = record.get(key)
             if value is None or isinstance(value, (dict, list, bool)) or not norm(value):
                 issues.append(f"Missing or invalid: {key}")
-            elif isinstance(value, str):
+            elif isinstance(value, str) and key not in ("question_text", "correct_answer", "solution", "learning_outcome"):
                 record[key] = norm(value)
         if issues:
             errors.append({"record": line, "issues": issues})

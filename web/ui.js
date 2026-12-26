@@ -89,18 +89,25 @@ const art = `<svg viewBox="0 0 160 120" width="160" height="120" class="art" ari
 <path fill="#6954e7" d="m111 14 3-11 3 11 10 3-10 3-3 10-3-10-10-3ZM25 25l2-6 2 6 6 2-6 2-2 6-2-6-6-2Z"/>
 <circle cx="120" cy="79" r="17" fill="#9defcf" stroke="#342980" stroke-width="2"/><path d="m112 79 6 5 10-11" fill="none" stroke="#342980" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
 
-let timer,
-  waiting = false;
+let waiting = false;
+function statusRegion() {
+  // A modal makes the rest of the document inert, including the page's live region.
+  return modal.open ? $('.dialogStatus', modal) : $('#notice');
+}
 function notice(text, err = false) {
-  clearTimeout(timer);
-  const n = $('#notice');
-  n.textContent = text;
-  n.className = err ? 'show error' : 'show';
-  timer = setTimeout(() => (n.className = ''), 4200);
+  const n = statusRegion();
+  clearTimeout(n.hideTimer);
+  n.replaceChildren(document.createTextNode(text));
+  n.classList.add('show');
+  n.classList.toggle('error', err);
+  n.hideTimer = setTimeout(() => {
+    n.classList.remove('show', 'error');
+    n.textContent = '';
+  }, 4200);
 }
 function dialog(title, html, wide = false) {
   modal.className = wide ? 'wide' : '';
-  modal.innerHTML = `<div class="dlghead"><h2 id="modalTitle">${esc(title)}</h2>${btn('close', '', 'x', 'iconbtn', 'aria-label="Kapat"')}</div><div class="dialogBody">${html}<div class="errorline" role="alert"></div></div>`;
+  modal.innerHTML = `<div class="dlghead"><h2 id="modalTitle">${esc(title)}</h2>${btn('close', '', 'x', 'iconbtn', 'aria-label="Kapat"')}</div><div class="dialogBody">${html}<div class="errorline" role="alert"></div><div class="dialogStatus" role="status" aria-live="polite" aria-atomic="true"></div></div>`;
   if (!modal.open) modal.showModal();
   modal.scrollTop = 0;
 }
@@ -127,14 +134,28 @@ async function perform(fn) {
   if (waiting) return;
   waiting = true;
   document.body.classList.add('working');
-  const alert = modal.open ? $('.errorline', modal) : $('.errorline', shell);
-  if (alert) alert.textContent = '';
+  const errorRegion = () => $('.errorline', modal.open ? modal : shell);
+  errorRegion()?.replaceChildren();
+  let progress, failed = false;
+  const loading = setTimeout(() => {
+    progress = statusRegion();
+    clearTimeout(progress.hideTimer);
+    progress.classList.remove('show', 'error');
+    progress.textContent = 'İşleniyor…';
+  }, 250);
   try {
     await fn();
   } catch (err) {
-    if (alert?.isConnected) alert.textContent = err.message;
+    failed = true;
+    const alert = errorRegion();
+    if (alert) alert.textContent = err.message;
     else notice(err.message, true);
   } finally {
+    clearTimeout(loading);
+    if (progress?.textContent === 'İşleniyor…') {
+      progress.textContent = '';
+      if (!failed && !statusRegion().textContent) notice('İşlem tamamlandı.');
+    }
     waiting = false;
     document.body.classList.remove('working');
   }

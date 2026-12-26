@@ -57,7 +57,7 @@ def canonical(s):
 
 def math_mismatch(data):
     expr = re.fullmatch(
-        r"\s*(-?\d{1,10})\s*([+*/×÷−-])\s*(-?\d{1,10})\s*(?:=|kaçtır)?\s*\??",
+        r"(-?\d{1,10})\s*([+*/×÷−-])\s*(-?\d{1,10})\s*(?:(?:=|kaçtır)\s*)?\??",
         data["question_text"].strip(),
         re.I,
     )
@@ -73,6 +73,26 @@ def math_mismatch(data):
         return Fraction(answer) != expected
     except ZeroDivisionError:
         return True
+
+
+def lock_keys(kind, rid, data):
+    """Keep the old family/content/source keys alongside an immutable Studio ID."""
+    text = canonical(data[SPEC[kind][0]] + " " + data.get("input", ""))
+    content = "c:" + digest(text)
+    family = "f:" + digest(canonical(data["family"])) if data["family"] else content
+    keys = [family, content, "row:" + rid]
+    if source := data.get("source_id"):
+        keys.append("id:" + digest(source))
+        # A canonical export without an external source ID reimports with its Studio ID.
+        if re.fullmatch("[0-9a-f]{32}", source):
+            keys.append("row:" + source)
+    return keys
+
+
+def bind_split(history, keys, split):
+    if split not in SPLITS or any(history.get(k, split) != split for k in keys):
+        raise ValueError("Bölüm kilitleri çelişiyor. Önceki sürümleri kontrol edin.")
+    history.update(dict.fromkeys(keys, split))
 
 
 def inspect(dataset):
@@ -118,20 +138,18 @@ def inspect(dataset):
         if r["split_hint"] and r["split_hint"] not in SPLITS:
             err.append("Geçersiz veri bölümü")
         text = canonical(d[SPEC[kind][0]] + " " + d.get("input", ""))
-        identity = digest(text)
-        family = "f:" + digest(canonical(d["family"])) if d["family"] else "c:" + identity
-        r["keys"] = [family, "c:" + identity]
+        r["keys"] = lock_keys(kind, r["id"], d)
+        family, identity = r["keys"][:2]
         exact[identity].append(r)
         if d["source_id"]:
             ids[d["source_id"]].append(r)
-            r["keys"].append("id:" + digest(d["source_id"]))
         families[family].append(r)
         if len(text) >= 20:
             words = set(re.findall(r"\w+|[+*/^=−-]", text.casefold()))
             nearby = near[" ".join(re.findall(r"\w+", text.casefold())[:3])]
             for other, tokens in nearby[-40:]:
                 if (
-                    other["keys"][1] != "c:" + identity
+                    other["keys"][1] != identity
                     and len(words & tokens) / max(1, len(words | tokens)) >= 0.8
                 ):
                     warn.append(f"Benzer metin · #{other['number']}. Varyant grubunu kontrol edin")
@@ -147,11 +165,12 @@ def inspect(dataset):
     for family, values in families.items():
         assigned = {r["split_hint"] for r in values if r["split_hint"] in SPLITS}
         assigned.update(history[k] for r in values for k in r["keys"] if k in history)
-        if len(assigned) > 1:
+        if len(assigned) > 1 or not assigned.issubset(SPLITS):
             for r in values:
                 r["errors"].append("Bölümler arası sızıntı · grup veya eski sürüm")
-        if assigned:
-            splits[family] = sorted(assigned)[0]
+            splits[family] = ""
+        elif assigned:
+            splits[family] = next(iter(assigned))
         else:
             auto.append(family)
     # Fill underrepresented partitions while respecting explicit and previously released groups.
