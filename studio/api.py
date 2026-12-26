@@ -1029,7 +1029,10 @@ def create_app(root=None):
                 item = db.one("SELECT * FROM releases WHERE id=?", release)
                 require(item, "Sürüm bulunamadı.", 404)
                 blob, digest = item["content"], item["digest"]
+                require(sha(blob) == digest, "Dosya özeti uyuşmadı.", 409)
+                excel = package.release_xlsx(blob, digest)
                 db.audit(user, "Onaylı Excel indirildi", release, item["dataset_id"])
+                return as_file(excel, f"dataset-{release[:8]}-v{item['version']}-approved.xlsx", XLSX_MEDIA)
         require(sha(blob) == digest, "Dosya özeti uyuşmadı.", 409)
         return as_file(package.release_xlsx(blob, digest),
                        f"dataset-{release[:8]}-v{item['version']}-approved.xlsx", XLSX_MEDIA)
