@@ -74,17 +74,32 @@ def sheet(rows, kind):
 
 def review_xlsx(rows, kind):
     from .ingest import COMMON, SPEC
+    import re
 
     fields = COMMON + SPEC[kind]
     columns = (*fields, "split", "review_state", "issues", "warnings")
-    records = [
-        (*[r["data"].get(k, "") for k in fields], r.get("split", ""),
-         r.get("state", ""), " | ".join(r.get("errors", [])),
-         " | ".join(r.get("warnings", [])))
-        for r in rows
-    ]
-    return workbook(columns, records, title="Inceleme - TASLAK")
-
+    control = re.compile(r"[\x00-\x08\x0b-\x0c\x0e-\x1f]")
+    records = []
+    for r in rows:
+        values = (*[r["data"].get(k, "") for k in fields], r.get("split", ""),
+                  r.get("state", ""), " | ".join(r.get("errors", [])),
+                  " | ".join(r.get("warnings", [])))
+        safe, changed = [], []
+        for name, value in zip(columns, values):
+            s = str(value)
+            if control.search(s):
+                s = control.sub(lambda match: "\\u%04X" % ord(match[0]), s)
+                changed.append(name)
+            if len(s) > 32767:
+                # Excel cannot hold the complete value. Never imply this is a lossless export.
+                s = s[:32735] + " [Excel sınırı; asıl kaynakta]"
+                if name not in changed:
+                    changed.append(name)
+            safe.append(s)
+        note = ("Excel görünümü dönüştürüldü: " + ", ".join(changed) +
+                ". Asıl değer için kaydı veya CSV/JSONL çıktısını kontrol edin.") if changed else ""
+        records.append((*safe, note))
+    return workbook((*columns, "xlsx_export_note"), records, title="Inceleme - TASLAK")
 
 def release_xlsx(blob, expected_digest):
     """Derive Excel only from checksum-verified immutable canonical records."""
