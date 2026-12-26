@@ -95,6 +95,16 @@ class WorkspaceTests(unittest.TestCase):
         book.close()
         self.assertEqual(self.member("engineer").get(path).status_code, 403)
 
+        # XML-incompatible source values remain unchanged in the dataset.
+        data = [{"data": {"question_text": "bad\u000btext"}, "state": "pending"}]
+        result = package.review_xlsx(data, "question")
+        book = load_workbook(io.BytesIO(result), read_only=True)
+        headers, values = list(book.active.values)
+        self.assertEqual(values[headers.index("question_text")], r"bad\u000Btext")
+        self.assertIn("question_text", values[headers.index("xlsx_export_note")])
+        self.assertEqual(data[0]["data"]["question_text"], "bad\u000btext")
+        book.close()
+
     def test_raw_workflow_counts_permissions_archive_and_self_check(self):
         reviewer = self.member("reviewer")
         contributor = self.member("contributor")
