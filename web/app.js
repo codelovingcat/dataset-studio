@@ -334,7 +334,7 @@ function detail() {
   const d = active,
     st = d.summary;
   page = 0;
-  filter = area === 'review' ? (st.issues ? 'issues' : 'pending') : '';
+  filter = area === 'review' ? 'review-work' : '';
   search = '';
   $('#main').innerHTML =
     `<a class="back" href="#${area}">${icon('back', 16)} ${labels[area]}</a>` +
@@ -363,6 +363,7 @@ function detail() {
        '',
      )}<div class="grow"></div>${btn('sources', 'Kaynak dosyaları', 'folder', 'ghost')}</div></section>
    <div class="section"><div class="tabs">${[
+     ...(area === 'review' ? [['review-work', 'İncelenecek', st.pending_total]] : []),
      ['', 'Tümü', st.total],
      ['issues', 'Hatalı', st.issues],
      ['warnings', 'Uyarı', st.warnings],
@@ -386,7 +387,9 @@ function drawRows() {
   const result = active.rows.filter(
     (r) =>
       (!filter ||
-        (filter === 'issues'
+        (filter === 'review-work'
+          ? r.state === 'pending'
+          : filter === 'issues'
           ? r.errors.length
           : filter === 'warnings'
             ? r.warnings.length
