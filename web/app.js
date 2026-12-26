@@ -12,7 +12,8 @@ let sets = [],
   aiUsed = false;
 const labels = {
   sets: 'Veri setleri',
-  review: 'İnceleme',
+  review: 'Onay bekleyen',
+  prompts: 'Promptlar',
   releases: 'Sürümler',
   runs: 'Deneyler',
   team: 'Ekip',
@@ -77,7 +78,7 @@ function layout() {
   const nav = (id, ic, count) =>
     `<a href="#${id}" class="nav ${id === area ? 'selected' : ''}">${icon(ic)}${labels[id]}${count ? `<small>${count}</small>` : ''}</a>`;
   shell.innerHTML = `<aside>${brand}<div class="navgroup">Çalışma alanı</div>
-    ${read ? nav('sets', 'database') + nav('review', 'review', sum('pending_total')) : ''}
+    ${read ? nav('sets', 'database') + nav('review', 'review', sum('pending')) + nav('prompts', 'book') : ''}
     ${nav('releases', 'package')}${engineer ? nav('runs', 'flask') : ''}
     <div class="navgroup">Yönetim</div>
     ${nav('team', 'users')}${owner ? nav('audit', 'clock') : ''}${nav('connect', 'plug')}
@@ -94,7 +95,7 @@ async function render() {
   modal.close();
   const [route, id] = location.hash.slice(1).split('/');
   area = Object.hasOwn(labels, route) ? route : 'sets';
-  if (!read && ['sets', 'review'].includes(area)) area = 'releases';
+  if (!read && ['sets', 'review', 'prompts'].includes(area)) area = 'releases';
   if ((area === 'runs' && !engineer) || (area === 'audit' && !owner)) area = 'team';
   [sets, releases, members] = await Promise.all([
     read ? api('datasets') : [],
@@ -104,11 +105,13 @@ async function render() {
   layout();
   active = null;
   const main = $('#main');
-  if (id && read && ['sets', 'review'].includes(area) && sets.some((d) => d.id === id)) {
+  if (area === 'prompts') {
+    await promptLibrary(id);
+  } else if (id && read && ['sets', 'review'].includes(area) && sets.some((d) => d.id === id)) {
     active = await api('datasets/' + id);
     detail();
   } else if (['sets', 'review'].includes(area)) {
-    home();
+    home(id);
   } else if (area === 'releases') {
     main.innerHTML =
       heading('Sürümler', 'Onaylanmış paketler ve doğrulama özetleri.') +
@@ -121,20 +124,21 @@ async function render() {
        <div class="row">${Object.entries(r.details.counts)
          .map(([k, n]) => badge(sections[k] + ' ' + n))
          .join('')}${badge(r.details.formats.join(' + ').toUpperCase(), 'purple')}</div>
+       <p>${r.details.gate === 'owner_review' ? 'Yönetici kendi hazırladığı ' + esc(r.details.owner_approvals) + ' kaydı onayladı.' : 'Bağımsız inceleme'}</p>
        <details><summary>SHA-256 ve paket içeriği</summary><pre>${esc(r.digest)}\n\n${esc(Object.keys(r.details.files).join('\n'))}</pre></details>
        ${engineer ? actionbar(btn('transferGuide', 'Aktarım rehberi', 'plug') + btn('run', 'Deney kaydet', 'flask', '', 'data-id="' + r.id + '"') + link('/api/releases/' + r.id + '/zip', 'ZIP indir', 'download', 'primary')) : ''}</section>`,
             )
             .join('')}</div>`
         : empty(
             'Henüz sürüm yok',
-            'Bağımsız inceleme tamamlandığında yönetici veri setinden yeni bir sürüm oluşturabilir.',
+            'Akademik onay tamamlandığında yönetici veri setinden yeni bir sürüm oluşturabilir.',
             'package',
           ));
   } else if (area === 'team') {
     main.innerHTML =
       heading(
         'Ekip',
-        'Üyeler aynı veri setleri üzerinde çalışır. Onay için ikinci bir kişi gerekir.',
+        'Üyeler aynı veri setleri üzerinde çalışır. Yönetici kendi hazırladığı kayıtları da onaylayabilir.',
         owner ? btn('invite', 'Davet kodu oluştur', 'plus', 'primary') : '',
       ) +
       grid(
@@ -248,17 +252,19 @@ async function render() {
         .join('')}</div>`;
   }
 }
-function home() {
+function home(id) {
   const rev = area === 'review';
-  const list = rev ? sets.filter((s) => s.summary.pending_total) : sets;
+  const view = rev ? 'pending' : ['issues', 'approved'].includes(id) ? id : '';
+  const list = view ? sets.filter(s => s.summary[view]) : sets;
+  const route = (d) => '#' + area + '/' + d.id + (view && !rev ? '/' + view : '');
   $('#main').innerHTML =
     heading(
-      rev ? 'İnceleme' : 'Veri setleri',
+      rev ? 'Onay bekleyen kayıtlar' : 'Veri setleri',
       rev
-        ? 'Düzeltme ve akademik onay bekleyen kayıtları incele.'
+        ? 'Yalnızca hatası kalmamış ve akademik karar bekleyen kayıtlar gösteriliyor.'
         : 'Kaynaklarını düzenle, kontrol et ve eğitim paketine dönüştür.',
       write && !rev
-        ? (owner ? btn('archivedDrafts', 'Arşiv', 'folder') : '') + btn('guide', 'Şablonlar ve promptlar', 'book') + btn('demo', 'Örnekle dene', 'flask') + btn('upload', 'Yeni veri seti', 'plus', 'primary')
+        ? (owner ? btn('archivedDrafts', 'Arşiv', 'folder') : '') + '<a class="button" href="#prompts">Promptlar ve şablonlar</a>' + btn('demo', 'Örnekle dene', 'flask') + btn('upload', 'Yeni veri seti', 'plus', 'primary')
         : '',
     ) +
     (!rev && write
@@ -267,20 +273,20 @@ function home() {
       : '') +
     (sets.length
       ? `<div class="stats">${[
-          ['database', 'Toplam kayıt', sum('total')],
-          ['review', 'İnceleme bekliyor', sum('pending')],
-          ['alert', 'Hatalı kayıt', sum('issues')],
-          ['check', 'Onaylı kayıt', sum('approved')],
+          ['database', 'Toplam kayıt', sum('total'), '#sets'],
+          ['review', 'Onay bekleyen', sum('pending'), '#review'],
+          ['alert', 'Hatalı kayıt', sum('issues'), '#sets/issues'],
+          ['check', 'Onaylı kayıt', sum('approved'), '#sets/approved'],
         ]
           .map(
-            ([ic, t, n]) =>
-              `<div>${mark(ic)}<div><small>${t}</small><strong>${fmt(n)}</strong></div></div>`,
+            ([ic, t, n, href]) =>
+              `<a href="${href}" ${href === (location.hash || '#sets') ? 'aria-current="page"' : ''}>${mark(ic)}<div><small>${t}</small><strong>${fmt(n)}</strong></div></a>`,
           )
           .join('')}</div>`
       : '') +
     (list.length
-      ? `<div class="section"><h2>${rev ? 'İnceleme kuyruğu' : 'Tüm veri setleri'} <em>${list.length}</em></h2><label class="search">${icon('search', 17)}<input id="query" type="search" aria-label="Veri seti ara" placeholder="Veri seti ara"></label></div><div id="collection"></div>`
-      : !rev && write
+      ? `<div class="section"><h2>${({pending: 'Onay bekleyenler', issues: 'Hatalı kayıtlar', approved: 'Onaylı kayıtlar'})[view] || 'Tüm veri setleri'} <em>${list.length}</em></h2><label class="search">${icon('search', 17)}<input id="query" type="search" aria-label="Veri seti ara" placeholder="Veri seti ara"></label></div><div id="collection"></div>`
+      : !view && write
         ? `<div class="section"><h2>Başlangıç şablonları</h2><small>CSV · JSONL ve hazır promptlar için Kılavuz</small></div>
       <div class="templates">${Object.entries(cfg.kinds)
         .map(
@@ -289,7 +295,7 @@ function home() {
         )
         .join('')}</div>`
         : empty(
-            rev ? 'Bekleyen inceleme yok' : 'Henüz veri seti yok',
+            view ? 'Bu filtreye uygun kayıt yok' : 'Henüz veri seti yok',
             'Yeni kayıtlar eklendiğinde burada görünecek.',
             'review',
           ));
@@ -305,23 +311,25 @@ function home() {
             const s = d.summary,
               count = s.total - s.rejected;
             return [
-              `<a class="row dataset" href="#${area}/${d.id}">${mark(d.kind)}<div><b>${esc(d.title)}</b><small>${cfg.kinds[d.kind]} · ${esc(d.name)}</small></div></a>`,
-              fmt(s.total),
-              s.issues
+              `<a class="row dataset" href="${route(d)}">${mark(d.kind)}<div><b>${esc(d.title)}</b><small>${cfg.kinds[d.kind]} · ${esc(d.name)}</small></div></a>`,
+              view ? fmt(s[view]) + ' / ' + fmt(s.total) : fmt(s.total),
+              rev ? badge('Onaya hazır', 'green') : s.issues
                 ? badge(s.issues + ' hata', 'red')
                 : s.warnings
                   ? badge(s.warnings + ' uyarı', 'amber')
                   : badge('Sorun yok', 'green'),
               `<span>${s.approved} / ${count}</span><div class="bar"><i style="width:${count ? (s.approved / count) * 100 : 0}%"></i></div>`,
               date(d.updated_at),
-              `<a class="iconbtn" aria-label="Aç" href="#${area}/${d.id}">${icon('next')}</a>`,
+              `<a class="iconbtn" aria-label="Aç" href="${route(d)}">${icon('next')}</a>` +
+                (owner && !view && !d.versions && !s.approved ? btn('archiveDraft', 'Sil', 'x', 'deny ghost', 'data-id="'+esc(d.id)+'"') : ''),
             ];
           }),
         )
       : empty('Eşleşme yok', 'Farklı bir adla ara.', 'search');
     $$('#collection tr').forEach(
       (tr) =>
-        (tr.onclick = () => {
+        (tr.onclick = (event) => {
+          if (event.target.closest('button,a')) return;
           const a = $('a', tr);
           if (a) location.hash = a.hash;
         }),
@@ -334,10 +342,13 @@ function detail() {
   const d = active,
     st = d.summary;
   page = 0;
-  filter = area === 'review' ? 'review-work' : '';
+  const requested = location.hash.split('/')[2];
+  filter = area === 'review' ? 'pending' : ['issues', 'approved'].includes(requested) ? requested : '';
+  const missingTopic = d.rows.filter(r => r.state === 'pending' && !r.data.topic).length;
+  const missingRights = d.rows.filter(r => r.state === 'pending' && !r.rights).length;
   search = '';
   $('#main').innerHTML =
-    `<a class="back" href="#${area}">${icon('back', 16)} ${labels[area]}</a>` +
+    `<a class="back" href="#${area}${filter && area === 'sets' ? '/' + filter : ''}">${icon('back', 16)} ${labels[area]}</a>` +
     heading(
       d.title,
       cfg.kinds[d.kind] +
@@ -345,16 +356,17 @@ function detail() {
         d.sources.length +
         ' kaynak · ' +
         cfg.formats[d.kind].join(' / ').toUpperCase(),
+      `<a class="button" href="#prompts/${d.kind}">${icon('book', 17)} Hazır prompt</a>` +
       link('/api/datasets/' + d.id + '/sheet', 'İnceleme CSV') +
-        (write && d.kind === 'question' && d.rows.some(r => r.state === 'pending' && !r.data.topic) ? btn('inferTopics', 'Konuları otomatik tamamla', 'ai') : '') +
-        (write && d.rows.some(r => r.state === 'pending' && !r.rights) ? btn('sourceRights', 'Toplu kaynak izni', 'shield') : '') +
+        (write && d.kind === 'question' && d.rows.some(r => r.state === 'pending' && (!r.data.topic || !r.data.subject)) ? btn('inferTopics', 'Konuları otomatik tamamla', 'ai') : '') +
+        (write && missingRights ? btn('sourceRights', 'Toplu kaynak izni', 'shield') : '') +
         (write && cfg.ai ? btn('bulk', 'AI ile tamamla', 'ai') : '') +
         (write ? btn('append', 'Dosya ekle', 'plus') : '') +
         (owner && !(sets.find(s => s.id === d.id)?.versions) && !d.rows.some(r => r.state === 'approved') ? btn('archiveDraft', 'Taslağı sil', 'x', 'deny') : '') +
         (owner ? btn('release', 'Sürüm oluştur', 'package', 'primary') : ''),
     ) +
     `<section class="panel summary"><div class="row">${mark('shield')}<div class="grow"><h3>${st.approved} / ${st.total - st.rejected} kayıt onaylandı</h3>
-   <p>${st.issues ? st.issues + ' kayıtta hata var. Düzeltmek için kaydı aç.' : st.pending ? 'Akademik onayı kaydı hazırlamayan bir ekip üyesi vermeli.' : 'Reddedilen kayıtlar sürüme eklenmez.'}</p></div>
+   <p>${st.pending ? st.pending + ' kayıt onaya hazır. ' + (owner ? 'Kendi kayıtlarını da onaylayabilirsin.' : 'İncelemek için kaydı aç.') : st.issues ? st.issues + ' kayıtta hata var. Düzeltmek için kaydı aç.' : 'Reddedilen kayıtlar sürüme eklenmez.'}</p></div>
    ${st.warnings ? badge(st.warnings + ' uyarı', 'amber') : ''}</div>
    <div class="bar"><i style="width:${(st.approved / Math.max(1, st.total - st.rejected)) * 100}%"></i></div>
    <div class="row splits">${Object.entries(sections)
@@ -363,9 +375,10 @@ function detail() {
        '',
      )}<div class="grow"></div>${btn('sources', 'Kaynak dosyaları', 'folder', 'ghost')}</div></section>
    <div class="section"><div class="tabs">${[
-     ...(area === 'review' ? [['review-work', 'İncelenecek', st.pending_total]] : []),
      ['', 'Tümü', st.total],
      ['issues', 'Hatalı', st.issues],
+     ...(missingTopic ? [['topic', 'Konu eksik', missingTopic]] : []),
+     ...(missingRights ? [['rights', 'İzin eksik', missingRights]] : []),
      ['warnings', 'Uyarı', st.warnings],
      ['pending', 'Onay bekleyen', st.pending],
      ['approved', 'Onaylı', st.approved],
@@ -387,8 +400,10 @@ function drawRows() {
   const result = active.rows.filter(
     (r) =>
       (!filter ||
-        (filter === 'review-work'
-          ? r.state === 'pending'
+        (filter === 'topic'
+          ? r.state === 'pending' && !r.data.topic
+          : filter === 'rights'
+          ? r.state === 'pending' && !r.rights
           : filter === 'issues'
           ? r.errors.length
           : filter === 'warnings'

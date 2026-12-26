@@ -108,6 +108,14 @@ def recover_locks(history, kind, blob):
         raise ValueError("Eski sürümün bölüm kilitleri doğrulanamadı.") from exc
 
 
+def owner_approval_count(rows):
+    return sum(
+        r["state"] == "approved" and bool(r["reviewer"])
+        and r["reviewer"] == r.get("owner_approved_by") and r["reviewer"] in r["editors"]
+        for r in rows
+    )
+
+
 def build(dataset, rows, version, parquet=False):
     if not rows or not any(r["split"] == "train" for r in rows):
         raise ValueError("Eğitim bölümünde en az bir kayıt olmalı.")
@@ -117,10 +125,11 @@ def build(dataset, rows, version, parquet=False):
         or r["errors"]
         or not r["rights"]
         or not r["reviewer"]
-        or r["reviewer"] in r["editors"]
+        or (r["reviewer"] in r["editors"] and r.get("owner_approved_by") != r["reviewer"])
         for r in rows
     ):
-        raise ValueError("Tüm etkin kayıtlar hatasız olmalı ve bağımsız incelemeden geçmeli.")
+        raise ValueError("Tüm etkin kayıtlar hatasız olmalı ve akademik onay almalı.")
+    owner_count = owner_approval_count(rows)
     kind = dataset["kind"]
     modes = FORMATS[kind]
     files = {"records.csv": sheet(rows, kind), "load_release.py": LOADER.encode()}
@@ -136,6 +145,7 @@ def build(dataset, rows, version, parquet=False):
                 answer_sha256=r.get("answer_sha", ""),
                 location=r["location"],
                 method=r["method"],
+                approval="owner_self" if r["reviewer"] in r["editors"] else "independent_review",
                 original_checked=bool(r.get("original_checked")),
                 ai_model=(r.get("ai") or {}).get("model", ""),
                 prompt_version=(r.get("ai") or {}).get("prompt", ""),
@@ -161,7 +171,8 @@ def build(dataset, rows, version, parquet=False):
         records=len(rows),
         counts=counts,
         formats=modes,
-        gate="independent_review",
+        gate="owner_review" if owner_count else "independent_review",
+        owner_approvals=owner_count,
         schema_version="1.0",
         files={n: dict(sha256=sha(b), bytes=len(b)) for n, b in files.items()},
     )

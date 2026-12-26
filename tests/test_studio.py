@@ -117,6 +117,86 @@ class WorkspaceTests(unittest.TestCase):
         self.assertTrue(self.owner.post("/api/datasets", data={"title": "Yeni test"},
                                        files={"file": ("renamed.txt", raw)}).is_success)
 
+    def test_repeat_demo_and_upload_preserve_edits_and_ignore_archives(self):
+        def demo():
+            return self.owner.post("/api/datasets", data={"demo": True}).json()
+
+        item = demo()
+        path = "/api/datasets/" + item["id"]
+        record = self.owner.get(path).json()["rows"][0]
+        changed = dict(record["data"], topic="Başka konu")
+        self.assertTrue(self.owner.post(path + "/edit/" + record["id"],
+            json=dict(revision=1, data=changed, rights=True)).is_success)
+        before = self.owner.get("/api/audit").json()
+        again = demo()
+        self.assertTrue(again["reused"])
+        self.assertEqual(again["id"], item["id"])
+        self.assertEqual(self.owner.get(path).json()["rows"][0]["data"], changed)
+        self.assertEqual(self.owner.get("/api/audit").json(), before)
+        self.assertEqual(len(self.owner.get("/api/datasets").json()), 1)
+        self.assertTrue(self.owner.post(path + "/archive", json=dict(revision=2, confirm=True)).is_success)
+        self.assertNotEqual(demo()["id"], item["id"])
+
+        def upload(filename, key=None):
+            files = {"file": (filename, "question_id;soru\n1;İki kere iki?".encode())}
+            if key:
+                files["answer_key"] = ("key.csv", f"question_id;cevap\n1;{key}".encode())
+            return self.owner.post("/api/datasets", files=files).json()
+        first = upload("a.csv")
+        self.assertEqual(first["id"], upload("renamed.csv")["id"])
+        with_key = upload("a.csv", "4")
+        self.assertNotEqual(with_key["id"], first["id"])
+        self.assertEqual(with_key["id"], upload("b.csv", "4")["id"])
+        self.assertNotEqual(with_key["id"], upload("b.csv", "dört")["id"])
+
+    def test_owner_approval_is_explicit_audited_and_reset_by_edit(self):
+        raw = {"soru": "Bir üçgenin kaç kenarı vardır?", "cevap": "3",
+               "çözüm": "Üç kenarı vardır.", "owner_approved_by": "forged"}
+        created = self.owner.post("/api/datasets", data={"rights": True},
+                                  files={"file": ("sample.json", json.dumps(raw).encode())})
+        path = "/api/datasets/" + created.json()["id"]
+        row = self.owner.get(path).json()["rows"][0]
+        self.assertNotIn("owner_approved_by", row)
+        action = dict(revision=1, ids=[row["id"]], decision="approved", owner_approval=True)
+        self.assertEqual(self.owner.post(path + "/review", json=action).status_code, 400)
+        action["checked"] = True
+        self.assertEqual(self.member("contributor").post(path + "/review", json=action).status_code, 403)
+        self.assertTrue(self.owner.post(path + "/review", json=action).is_success)
+        self.assertIn("Yönetici kendi kaydını", self.owner.get("/api/audit").text)
+        approved = self.owner.get(path).json()["rows"][0]
+        self.assertEqual(approved["reviewer"], approved["owner_approved_by"])
+        self.assertEqual(self.owner.get("/api/datasets").json()[0]["summary"]["owner_approvals"], 1)
+        del approved["owner_approved_by"]
+        with self.assertRaises(ValueError):
+            package.build({"kind": "question"}, [approved], 1)
+        release = self.owner.post(path + "/release", json={"revision": 2})
+        self.assertEqual(release.status_code, 200, release.text)
+        blob = self.owner.get("/api/releases/" + release.json()["id"] + "/zip").content
+        manifest = verify(blob, self.owner.get("/api/releases").json()[0]["digest"])
+        self.assertEqual((manifest["gate"], manifest["owner_approvals"]), ("owner_review", 1))
+        self.assertTrue(self.owner.post(path + "/edit/" + row["id"], json=dict(
+            revision=2, data=dict(row["data"], topic="Geometri"), rights=True)).is_success)
+        edited = self.owner.get(path).json()["rows"][0]
+        self.assertNotIn("owner_approved_by", edited)
+        self.assertEqual(self.owner.get("/api/datasets").json()[0]["summary"]["owner_approvals"], 0)
+        self.assertEqual(edited["state"], "pending")
+        self.assertEqual(self.owner.post(path + "/release", json={"revision": 3}).status_code, 422)
+
+    def test_promoted_author_cannot_claim_owner_approval(self):
+        author = self.member("contributor")
+        created = author.post("/api/datasets", data={"demo": True}).json()
+        path = "/api/datasets/" + created["id"]
+        row = author.get(path).json()["rows"][0]
+        uid = row["editors"][0]
+        response = self.owner.post("/api/team/" + uid + "/role/reviewer", json={})
+        self.assertTrue(response.is_success, response.text)
+        self.assertTrue(author.post("/api/auth/login", json=dict(
+            login="contributor", password="ForTestOnly123")).is_success)
+        action = dict(revision=1, decision="approved", ids=[row["id"]], checked=True, owner_approval=True)
+        self.assertEqual(author.post(path + "/review", json=action).status_code, 403)
+        self.assertEqual(self.owner.post(path + "/review", json=action).status_code, 200)
+        self.assertNotIn("owner_approved_by", self.owner.get(path).json()["rows"][0])
+
     def test_legacy_summary_uses_existing_counters(self):
         created = self.owner.post("/api/datasets", data={"demo": True}).json()
         with sqlite3.connect(Path(self.root) / "studio.sqlite3") as db:
@@ -536,6 +616,84 @@ class ProcessingTests(unittest.TestCase):
                                 "question", {"subject": "Matematik", "topic": "Geometri"})[0]
         self.assertEqual(explicit["data"]["topic"], "Geometri")
         self.assertFalse(explicit["inferred_fields"])
+
+    def test_mixed_test_preamble_and_per_question_metadata(self):
+        samples = [
+            ("f(x) = 2x + 5 fonksiyonunun türevi nedir?", "Matematik", "Türev"),
+            ("Üçgenin iç açılarının toplamı kaçtır?", "Matematik", "Geometri · Üçgenler"),
+            ("Birinci cümlede yazım yanlışı var mı?", "Türkçe", "Yazım kuralları"),
+            ("Homozigot bireyin genotipi hangisidir?", "Biyoloji", "Kalıtım"),
+            ("Sabit ivme ile ilerleyen aracın son sürati nedir?", "Fizik", "Kuvvet ve hareket"),
+            ("Asitler suda hangi iyonu verir?", "Kimya", "Asitler ve bazlar"),
+            ("Hangi bölgede Akdeniz iklimi görülür?", "Coğrafya", "İklim"),
+            ("Erzurum Kongresi hangi tarihte yapıldı?", "Tarih", "Millî Mücadele"),
+            ("Bu paragrafta üçgenin hangi özelliği anlatılıyor?", "", ""),
+            ("Yukarıdaki bilgilere göre hangisi doğrudur?", "", ""),
+        ]
+        for n in (8, 100):
+            title = "TYT / AYT Karma Deneme Sınavı - 3"
+            lines = [title, "Sayfa 1 / 4"]
+            for i in range(n):
+                lines += [f"{i+1}. {samples[i % 10][0]}", "A) İlk B) Son", "Cevap: A", "Çözüm: Örnek."]
+            rows = ingest.parse("quiz.txt", "\n".join(lines).encode(), "question", {})
+            self.assertEqual(len(rows), n)
+            self.assertIn(title, rows[0]["raw"])
+            for i, row in enumerate(rows):
+                data = row["data"]
+                self.assertEqual((data["question_text"], data["subject"], data["topic"]), samples[i % 10])
+                self.assertEqual(data["correct_answer"], "A")
+                self.assertEqual(data["options"], "A) İlk B) Son")
+                self.assertFalse(any(data[k] for k in ("grade", "difficulty", "exam_year", "outcome_code")))
+        text = "Karma Test 1\nDers: Matematik\nKonu: Özel konu\n1. Bir üçgen?\n2. Bir integral?"
+        rows = ingest.parse("test.txt", text.encode(), "question", {})
+        self.assertEqual(rows[0]["data"]["topic"], "Özel konu")
+        self.assertEqual(rows[0]["data"]["question_text"], "Bir üçgen?")
+        self.assertEqual(rows[1]["data"]["topic"], "İntegral")
+        raw = "İlk soru bir test mi?\nCevap: Hayır\n2. İkinci soru?"
+        self.assertEqual(len(ingest.parse("test.txt", raw.encode(), "question", {})), 2)
+
+    def test_quadratics_are_not_linear_terms_or_numeric_exponents(self):
+        for question, topic in (
+            ("x² - 5x + 6 = 0 denkleminin kökleri nelerdir?", "İkinci dereceden denklemler"),
+            ("2x^2 + 5x − 3 = 0 ise x kaçtır?", "İkinci dereceden denklemler"),
+            ("x³ + 3x = 0 denkleminin kökleri nelerdir?", None),
+            ("f(x) = x² + 5x ise f(1) nedir?", "Fonksiyonlar"),
+            ("2³ kaçtır?", "Üslü ifadeler"),
+            ("2x + 4 = 0 ise x kaçtır?", "Birinci dereceden denklemler"),
+        ):
+            with self.subTest(question=question):
+                result = ingest.infer_question_metadata({"question_text": question})
+                self.assertEqual(result.get("topic"), topic)
+
+    def test_mixed_labels_do_not_mask_subject_topic_or_alias(self):
+        raw = ("TYT Karma Testi\r\nDers: KARMA\r\nKonu: Otomatik\r\n"
+               "Soru 1: Bir üçgenin iç açıları toplamı nedir?\r\n"
+               "Soru 2: Hangi cümlede yazım yanlışı var?\r\n"
+               "Soru 3: Hangisi doğrudur?")
+        rows = ingest.parse("test.txt", raw.encode(), "question", {})
+        self.assertEqual([(r["data"]["subject"], r["data"]["topic"]) for r in rows], [
+            ("Matematik", "Geometri · Üçgenler"), ("Türkçe", "Yazım kuralları"), ("", "")])
+        self.assertIn("Ders: KARMA", rows[0]["raw"])
+        text = "soru;subject;ders;topic;konu\nBir üçgen?;Karma;Matematik;otomatik;Özel konu"
+        record = ingest.parse("test.csv", text.encode(), "question", {})[0]
+        self.assertEqual(record["data"]["topic"], "Özel konu")
+        self.assertEqual(record["inferred_fields"], [])
+
+    def test_title_variants_require_a_question_boundary(self):
+        for heading in ("Fonksiyonlar", "## Üslü Sayılar", "1. Deneme Sınavı", "Karma Test (8 Soru)"):
+            with self.subTest(heading=heading):
+                raw = heading + "\n1. Bir soru?\n2. İkinci soru?"
+                rows = ingest.parse("test.txt", raw.encode(), "question", {})
+                self.assertEqual(len(rows), 2)
+                self.assertIn(heading, rows[0]["raw"])
+                self.assertEqual(rows[0]["data"]["question_text"], "Bir soru?")
+        for first in ("Fonksiyonlar?", "1. Deneme sınavı", "Anlaşılmayan metin"):
+            raw = first + "\n2. İkinci soru?"
+            self.assertEqual(len(ingest.parse("test.txt", raw.encode(), "question", {})), 2)
+
+    def test_blank_template_has_actionable_error(self):
+        with self.assertRaisesRegex(ValueError, "Boş şablon"):
+            ingest.parse("empty.csv", b"soru;cevap;konu\n", "question", {})
 
     def test_windows_question_headers(self):
         raw = ("TYT Matematik\r\nKaynak: Sentetik\r\n"
