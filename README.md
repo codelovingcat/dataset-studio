@@ -29,6 +29,15 @@ python -m venv .venv
 
 Linux ve macOS'ta aynı komutlar için `.venv/bin/python` kullan. Port doluysa `python run.py --port 8780` ile değiştir. Tarayıcı açılmadan başlatmak için `--no-browser` ekle.
 
+## Ham veri yükleme ve kalite kontrolü
+
+- Veri türü, belgedeki içeriğin yapısını belirtir (soru çözümü, müfredat, talimat/yanıt, tercih veya bilgi metni); dosya uzantısından bağımsızdır.
+- Soru setlerinde ortak konuyu boş bırakırsan sistem yerel kurallarla her soruya ayrı ders/konu önerisi yapar. Açıkça verilen alanlar korunur. Bu ilk sınıflandırıcı tam bir müfredat kataloğu değildir; belirsiz kayıtlar incelemede kalır. Eski taslaklarda **Konuları otomatik tamamla** kullanılabilir. Yapılandırılmış AI bağlantısı varsa mevcut **AI ile tamamla** iş akışı kullanılabilir; harici modele otomatik veri gönderilmez.
+- Kaynak referansı varsayılan olarak dosya adıdır; tek başına kullanım izni değildir. Kullanım hakkı beyanını dosya yüklerken veya **Toplu kaynak izni** ile seçili dosyanın taslaklarında kaydet. Sentetik etiket, otomatik bir izin doğrulaması değildir.
+- Hatalı kayıtlar **Hatalı** sekmesinde; hatasız ama onaylanmamış kayıtlar **Onay bekleyen** sekmesinde görünür. Uyarılar diğer durumlarla birlikte bulunabilir.
+- Yönetici, başka bir hazırlayanın hatasız kaydını onaylayabilir. Kendi kaydında **Öz kontrolü tamamla (test)** kullanılabilir, ancak gerçek sürüm için bağımsız inceleyen gerekir.
+- **Taslağı sil** yalnızca yöneticiye açıktır ve onaylı kayıt ya da yayımlanmış sürüm içermeyen seti arşivler. Orijinal dosyalar, işlem geçmişi ve eski sürümler silinmez. **Arşiv** üzerinden geri yüklenebilir. Aynı dosyanın aynı sete yeniden eklenmesi içerik özetiyle engellenir; yeni set olarak yüklenebilir.
+
 ## SQLite ile ilk veri setini dene
 
 1. İlk hesap yöneticidir. Ad, kullanıcı adı ve en az 10 karakterli parola belirle. Parola sıfırlama ekranı henüz yok.
