@@ -36,7 +36,8 @@ def exercise_static_host(browser):
 
         page.route("**/*", serve)
         page.goto(site + "/")
-        expect(page.get_by_text("Uygulama sunucusundan geçerli yanıt alınamadı.", exact=False)).to_be_visible(timeout=7000)
+        expect(page.get_by_role("heading", name="Dataset Studio açılamadı")).to_be_visible(timeout=7000)
+        expect(page.get_by_role("button", name="Yeniden dene")).to_be_visible()
         assert page.url == site + "/"
         assert {"/style.css", "/ui.js", "/app.js", "/batch.js", "/actions.js"} <= assets
         page.close()
