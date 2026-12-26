@@ -195,7 +195,7 @@ function experiment(id) {
     `<form id="experiment">
     ${select('Sürüm', 'release', Object.fromEntries(releases.map((r) => [r.id, r.title + ' · v' + r.version + ' · ' + r.digest.slice(0, 8)])))}
     ${field('Model', 'model', '', 'required maxlength="140" placeholder="Qwen3-8B"')}
-    ${select('Ortam', 'platform', { Kaggle: 'Kaggle', Colab: 'Colab', 'Azure ML': 'Azure ML', Yerel: 'Yerel / LM Studio', Diğer: 'Diğer' })}
+    ${select('Ortam', 'platform', { Kaggle: 'Kaggle', Colab: 'Colab', 'Azure ML': 'Azure ML', 'Hugging Face':'Hugging Face', Yerel: 'Yerel / LM Studio', Diğer: 'Diğer' })}
     ${field('Eğitim yöntemi', 'strategy', '', 'required maxlength="120" placeholder="SFT + LoRA"')}
     ${field('Checkpoint referansı', 'checkpoint', '', 'maxlength="250"')}
     ${field('Ölçümler ve gözlemler', 'metrics', '', 'maxlength="1000"', true)}
@@ -314,9 +314,13 @@ async function action(el) {
       await navigator.clipboard.writeText($('#code').textContent);
       el.textContent = 'Kopyalandı';
       return;
+    case 'changeRole':
+      dialog('Ekip rolünü değiştir',`<form id="roleForm" data-id="${id}"><p>${esc(findName(id))}</p>${select('Yeni rol','role',{reviewer:'İnceleyen',contributor:'Hazırlayan',engineer:'AI mühendisi'})}${actionbar(submit('Rolü kaydet','check'))}</form>`);
+      $('#roleForm').elements.role.value=members.find(m=>m.id===id).role;
+      return;
     case 'toggle':
       if (
-        confirm(findName(id) + ' için erişim değişecek ve açık oturumları kapanacak. Devam edilsin mi?')
+        confirm(findName(id) + ' için ekip erişimi değişecek. Devam edilsin mi?')
       ) {
         await api('team/' + id + '/toggle', {});
         await render();
@@ -327,9 +331,23 @@ async function send(form) {
   const f = form.elements,
     obj = values(form);
   switch (form.id) {
-    case 'auth':
-      await api('auth/' + form.dataset.mode, obj);
+    case 'roleForm':
+      await api('team/'+form.dataset.id+'/role/'+obj.role,{});
+      return render();
+    case 'auth': {
+      const loginResult=await api('auth/' + form.dataset.mode, obj);
+      if(loginResult.confirmation){
+        signin(false);
+        const f=$('#auth').elements;
+        f.login.value=obj.login;
+        f.name.value=obj.name;
+        f.invite.value=obj.invite;
+        $('#firstLogin').open=true;
+        $('#auth p').textContent='E-postandaki doğrulama bağlantısını aç, ardından bu ekrana geri dön. İlk girişte davet kodunu kullan.';
+        return;
+      }
       return init();
+    }
     case 'invite': {
       const r = await api('invite/' + obj.role, {});
       return dialog(

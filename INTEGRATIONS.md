@@ -59,7 +59,24 @@ print(len(train), len(valid))
 
 Müfredat sürümünde `"sft"` yerine `"rag"` seç. Test verisini eğitim ve parametre seçimi dışında tut. Deneyler ekranına kullandığın sürümü, modeli, yöntemi, ortamı, checkpoint referansını ve değerlendirme sonucunu kaydet. Bilge ve Qwen için ayrı deneyler tut. Uygulama eğitim başlatmaz ve ağırlıkları birleştirmez.
 
-## Sunucu ve PostgreSQL
+## Supabase ve eğitim ortamları
+
+[Supabase Auth ve özel Storage kurulumu](SUPABASE.md) ayrı bir uygulama modudur. Aşağıdaki klasik PostgreSQL kurulumunu Supabase ekip modunda çalıştırma.
+
+Kaggle, Colab, Azure ML ve yerel eğitim için aynı ZIP ve SHA-256 değerini kullan. Çalışma ortamında proje kökündeki `training_input.py` dosyasının erişilebilir olması yeterlidir.
+
+```python
+from training_input import Release
+data = Release("release.zip", "SURUMUN_SHA256_DEGERI")
+train = data.read("sft", "train")
+valid = data.read("sft", "validation")
+# İsteğe bağlı, python -m pip install -r requirements-hf.txt
+hf = data.huggingface("sft")
+```
+
+Hugging Face DatasetDict bellekte oluşturulur. Hub'a yükleme yapılmaz. Model eğitimini başlatmak ayrı bir işlemdir.
+
+## Klasik PostgreSQL ve yerel kimlik doğrulaması
 
 Bu sürüm bir ekip için tek güven sınırı kullanır. Küçük, güvendiğin bir ekiple pilot için tasarlandı. PostgreSQL bağlantısı yalnızca Python sunucusundadır. Ham dosyalar ve ZIP'ler veritabanında `BYTEA` olarak tutulur. Üyelik ve davetleri uygulama yönetir.
 

@@ -34,3 +34,8 @@ models/
 *.jpeg
 *.webp
 .ruff_cache/
+
+.private/
+
+supabase/.temp/
+supabase/.branches/
