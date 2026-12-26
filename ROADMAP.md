@@ -1,6 +1,19 @@
 # Dataset Studio — Roadmap
 
-Status: development started; no production deployment or external credentials configured.
+## Current pilot
+
+The Python app includes local SQLite, an optional private PostgreSQL schema, browser uploads,
+document extraction, OCR with source preview, AI proposals, role-based review, immutable ZIP
+versions, private Kaggle CLI publishing and manual experiment tracking. See [README](README.md)
+and [integration guide](INTEGRATIONS.md) for the implemented scope.
+
+## Remaining work
+
+- Separate file storage, isolated processing jobs, identity recovery, retention controls and a hosted team deployment.
+- Production monitoring, provider sync, a full experiment registry, semantic overlap and formula-aware extraction.
+- Larger multi-workspace deployments require separate isolation and authorization design.
+
+The original milestones below describe target capabilities. No production service or external credentials are bundled.
 
 ## V0.1 — Local quality gate
 - CSV/JSONL import and UTF-8 normalization, curriculum and question schemas.
