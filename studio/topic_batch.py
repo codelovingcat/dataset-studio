@@ -47,7 +47,8 @@ def export(dataset):
             skipped += 1
             continue
         question = data["question_text"]
-        if not question.strip() or len(question) > 12000 or used + len(question) > MAX_EXPORT_CHARS:
+        if (len(records) >= MAX_BATCH or not question.strip() or len(question) > 12000
+                or used + len(question) > MAX_EXPORT_CHARS):
             skipped += 1
             continue
         used += len(question)
