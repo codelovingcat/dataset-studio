@@ -7,9 +7,11 @@ document extraction, OCR with source preview, AI proposals, role-based review, i
 versions, private Kaggle CLI publishing and manual experiment tracking. See [README](README.md)
 and [integration guide](INTEGRATIONS.md) for the implemented scope.
 
+The Supabase team mode adds Auth, private Storage, session checks and role policies. A shared release reader supports Hugging Face Datasets offline. See [deployment notes](SUPABASE.md).
+
 ## Remaining work
 
-- Separate file storage, isolated processing jobs, identity recovery, retention controls and a hosted team deployment.
+- Isolated processing jobs, identity recovery, retention controls and a hosted team deployment.
 - Production monitoring, provider sync, a full experiment registry, semantic overlap and formula-aware extraction.
 - Larger multi-workspace deployments require separate isolation and authorization design.
 

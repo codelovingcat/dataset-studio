@@ -2,6 +2,10 @@
 
 Ham eğitim belgelerini düzenlenebilir kayıtlara dönüştüren, Türkçe arayüzlü Python uygulaması. Soruları, müfredat kazanımlarını, talimatları, yanıt tercihlerini ve bilgi metinlerini aynı çalışma alanında hazırlayabilirsin.
 
+## Çalışma modu
+
+Yeni indirmede SQLite varsayılandır. Supabase Auth, özel Storage ve ortak ekip erişimi için [Supabase kurulum rehberini](SUPABASE.md) izle. Bulut ayarları bulunan bir makinede de `python run.py --local` ile SQLite kullanabilirsin. İki ortam arasında otomatik aktarım yapılmaz.
+
 ## İlk çalıştırma
 
 Windows 11 için 64 bit Python 3.12 önerilir. Proje klasörünü ZIP'ten çıkar, **Baslat.bat** dosyasına çift tıkla. İlk açılış internet bağlantısıyla sanal ortamı ve temel paketleri kurar. Tarayıcı otomatik açılmazsa [yerel uygulamaya git](http://127.0.0.1:8765). Komut penceresini açık tut. Kapatmak için Ctrl+C kullan.
@@ -16,7 +20,7 @@ python -m venv .venv
 
 Linux ve macOS'ta aynı komutlar için `.venv/bin/python` kullan. Port doluysa `python run.py --port 8780` ile değiştir. Tarayıcı açılmadan başlatmak için `--no-browser` ekle.
 
-## İlk veri setini dene
+## SQLite ile ilk veri setini dene
 
 1. İlk hesap yöneticidir. Ad, kullanıcı adı ve en az 10 karakterli parola belirle. Parola sıfırlama ekranı henüz yok.
 2. **Örnekle dene** ile hazırlanmış altı matematik kaydını aç. **Hatalı** filtresinde iki kayıt görmelisin.

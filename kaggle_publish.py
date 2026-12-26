@@ -1,8 +1,6 @@
 """Verify a downloaded, approved release. Publishing requires an explicit opt-in."""
 
 import argparse
-import hashlib
-import io
 import json
 import re
 import shutil
@@ -11,38 +9,7 @@ import tempfile
 import zipfile
 from pathlib import Path
 
-
-def verify(blob, expected):
-    if hashlib.sha256(blob).hexdigest() != expected.lower():
-        raise ValueError("ZIP özeti, Sürümler ekranındaki SHA-256 ile uyuşmuyor.")
-    with zipfile.ZipFile(io.BytesIO(blob)) as z:
-        if len(z.namelist()) > 40 or sum(e.file_size for e in z.infolist()) > 512_000_000:
-            raise ValueError("Arşiv beklenen boyutun üzerinde.")
-        manifest = json.loads(z.read("manifest.json"))
-        files = manifest["files"]
-        if (
-            manifest.get("gate") != "independent_review"
-            or manifest.get("schema_version") != "1.0"
-            or manifest["counts"]["train"] < 1
-            or manifest["records"] != sum(manifest["counts"].values())
-            or len(files) + 1 != len(z.namelist())
-            or set(z.namelist()) != set(files) | {"manifest.json"}
-        ):
-            raise ValueError("Onaylı Dataset Studio sürümü gerekli.")
-        for name, info in files.items():
-            if not re.fullmatch(
-                r"(records\.csv|load_release\.py|(canonical|sft|grpo|rag|cpt|dpo)/(train|validation|test)\.(jsonl|parquet))",
-                name,
-            ):
-                raise ValueError("Beklenmeyen dosya.")
-            data = z.read(name)
-            if hashlib.sha256(data).hexdigest() != info["sha256"] or len(data) != info["bytes"]:
-                raise ValueError("Paket bütünlüğü bozulmuş.")
-        for split, count in manifest["counts"].items():
-            for mode in ["canonical", *manifest["formats"]]:
-                if len(z.read(f"{mode}/{split}.jsonl").splitlines()) != count:
-                    raise ValueError("Kayıt sayıları uyuşmuyor.")
-    return manifest
+from training_input import verify
 
 
 def main(args=None):

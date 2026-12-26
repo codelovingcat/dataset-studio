@@ -44,15 +44,16 @@ function signin(join) {
     <div class="welcomeIntro"><div class="welcomeArt">${art}</div>
       <h1>Ham veriden<br><span>eğitim setine.</span></h1>
       <p>Belgeleri yapılandır, hataları düzelt ve ekibinle doğruladığın veriyi sürümle.</p>
-    </div><div class="smallInfo">${icon('shield')} ${cfg.postgres ? 'PostgreSQL çalışma alanı' : 'Verilerin bu bilgisayarda saklanır'}</div></div>
+    </div><div class="smallInfo">${icon('shield')} ${cfg.supabase ? 'Supabase · Ekip çalışma alanı' : cfg.postgres ? 'PostgreSQL çalışma alanı' : 'Verilerin bu bilgisayarda saklanır'}</div></div>
     <section class="signin"><form id="auth" data-mode="${join ? 'join' : 'login'}">
     <div class="mobileLogo">${brand}</div>
     <h1>${first ? 'Çalışma alanını kur' : join ? 'Ekibe katıl' : 'Tekrar merhaba'}</h1>
     <p>${first ? 'İlk hesabınla veri setlerini ve ekip erişimini yönetebilirsin.' : join ? 'Yöneticinden aldığın tek kullanımlık davet kodunu gir.' : 'Dataset Studio hesabınla giriş yap.'}</p>
     ${join ? field('Ad soyad', 'name', '', 'required maxlength="80" autocomplete="name"') : ''}
-    ${field('Kullanıcı adı', 'login', '', 'required minlength="3" maxlength="100" autocomplete="username"')}
+    ${field(cfg.supabase?'E-posta':'Kullanıcı adı', 'login', '', (cfg.supabase?'type="email" ':'')+'required minlength="3" maxlength="100" autocomplete="username"')}
     ${field('Parola', 'password', '', `required type="password" minlength="10" maxlength="200" placeholder="En az 10 karakter" autocomplete="${join ? 'new' : 'current'}-password"`)}
-    ${join && (!first || cfg.protected) ? field(first ? 'Kurulum kodu' : 'Davet kodu', 'invite', '', 'required') : ''}
+    ${join && (!first || cfg.protected) ? field(first ? 'Kurulum kodu' : 'Davet veya yönetici kodu', 'invite', '', 'required type="password" autocomplete="off"') : ''}
+    ${cfg.supabase&&!join?`<details id="firstLogin"><summary>İlk giriş · ekip daveti veya yönetici kodu</summary><p>E-postanı doğruladıktan sonra ilk girişinde bu alanları doldur.</p>${field('Ad soyad','name','','maxlength="80" autocomplete="name"')}${field('Davet veya yönetici kodu','invite','','type="password" autocomplete="off"')}</details>`:''}
     ${submit(first ? 'Çalışma alanını oluştur' : join ? 'Hesap oluştur' : 'Giriş yap')}
     <div class="errorline" role="alert"></div>
     ${first ? '' : btn(join ? 'login' : 'join', join ? 'Hesabım var' : 'Davet koduyla katıl', '', 'ghost')}
@@ -81,7 +82,7 @@ function layout() {
     <div class="navgroup">Yönetim</div>
     ${nav('team', 'users')}${owner ? nav('audit', 'clock') : ''}${nav('connect', 'plug')}
     <div class="grow"></div>
-    <div class="server"><i></i>${cfg.postgres ? 'PostgreSQL' : 'Yerel çalışma alanı'}</div>
+    <div class="server"><i></i>${cfg.supabase ? 'Supabase' : cfg.postgres ? 'PostgreSQL' : 'Yerel çalışma alanı'}</div>
     <div class="user"><span class="avatar">${esc(me.name.slice(0, 2).toLocaleUpperCase('tr'))}</span>
     <div><strong>${esc(me.name)}</strong><small>${cfg.roles[me.role]}</small></div>${btn('logout', '', 'power', 'iconbtn', 'title="Çıkış yap" aria-label="Çıkış yap"')}</div>
     </aside><div class="scrim" data-act="menu"></div>
@@ -144,7 +145,7 @@ async function render() {
           date(m.created_at),
           badge(m.active ? 'Aktif' : 'Pasif', m.active ? 'green' : ''),
           owner && m.role !== 'owner'
-            ? btn('toggle', m.active ? 'Pasife al' : 'Etkinleştir', '', '', 'data-id="' + m.id + '"')
+            ? btn('changeRole','Rol değiştir','','ghost','data-id="'+m.id+'"')+btn('toggle', m.active ? 'Pasife al' : 'Etkinleştir', '', '', 'data-id="' + m.id + '"')
             : '',
         ]),
       ) +
@@ -195,9 +196,9 @@ async function render() {
       `<div class="cards">${[
         [
           'database',
-          cfg.postgres ? 'PostgreSQL' : 'Yerel SQLite',
+          cfg.supabase ? 'Supabase' : cfg.postgres ? 'PostgreSQL' : 'Yerel SQLite',
           'Etkin',
-          cfg.postgres
+          cfg.supabase ? 'Ekip kimlikleri Supabase Auth ile doğrulanır. Ham dosyalar, işlenmiş kayıtlar ve onaylı paketler özel depolama alanlarındadır.' : cfg.postgres
             ? 'Sunucu, özel dataset_studio şemasını kullanıyor.'
             : 'Ham dosyalar, incelemeler ve sürümler aynı bilgisayardaki veritabanında saklanır.',
         ],
@@ -226,6 +227,10 @@ async function render() {
           'Azure ML Studio',
           'Dosya aktarımı',
           'ZIP’in içeriğini bir uri_folder olarak kaydet. Eğitim işinde aynı yükleyiciyi kullan.',
+        ],
+        [
+          'database','Hugging Face','Datasets',
+          'Doğrulanmış sürümü training_input.py ile aç. Kanonik veya eğitim JSONL satırlarını yerel bir DatasetDict olarak yükleyebilirsin.',
         ],
         [
           'grid',

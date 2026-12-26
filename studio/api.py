@@ -6,6 +6,7 @@ import secrets
 import threading
 import time
 from collections import defaultdict
+from contextlib import asynccontextmanager, nullcontext
 from importlib.util import find_spec
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -16,6 +17,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from . import assistance, ingest, package
+from .cloud import Cloud, identifier
 from .db import Store, check_password, now, password, sha, uid
 from .quality import LABELS, inspect, overview
 
@@ -59,16 +61,21 @@ def get_dataset(db, did, revision=None):
     return d
 
 
-def save(db, d, advance=True):
+def serialized(d):
     d["summary"] = overview(inspect(d))
-    d["revision"] += int(advance)
-    d["updated_at"] = now()
     rows = [
         {k: v for k, v in r.items() if k not in {"errors", "warnings", "number", "keys", "split"}}
         for r in d["rows"]
     ]
     body = dump({"rows": rows, "locks": d["locks"]})
     require(len(body) < 32_000_000, "Veri seti çok büyük. Yeni bir set oluşturun.")
+    return body
+
+
+def save(db, d, advance=True):
+    body = serialized(d)
+    d["revision"] += int(advance)
+    d["updated_at"] = now()
     db.sql(
         "UPDATE datasets SET revision=?, updated_at=?, payload=?, summary=? WHERE id=?",
         d["revision"],
@@ -131,12 +138,35 @@ class Run(BaseModel):
 
 
 def create_app(root=None):
-    app = FastAPI(title="Dataset Studio", docs_url=None, redoc_url=None, openapi_url=None)
-    store = Store(root)
+    mode = "local" if root is not None else os.getenv("STUDIO_BACKEND", "local")
+    if mode not in ("local", "supabase"):
+        raise RuntimeError("STUDIO_BACKEND yalnızca local veya supabase olabilir.")
+    cloud = Cloud() if mode == "supabase" else None
+
+    @asynccontextmanager
+    async def lifespan(app):
+        try:
+            yield
+        finally:
+            if cloud:
+                cloud.http.close()
+
+    app = FastAPI(
+        title="Dataset Studio", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan
+    )
+    app.state.cloud = cloud
+    store = None if cloud else Store(root)
+
+    def unit(write=False):
+        return nullcontext() if cloud else store.open(write)
+
+    def read_set(db, user, did, revision=None):
+        return cloud.load(user, did, revision) if cloud else get_dataset(db, did, revision)
+
     web = ROOT / "web"
     origin = os.getenv("STUDIO_ORIGIN", "").rstrip("/")
     challenge = os.getenv("STUDIO_SETUP_CODE", "")
-    if origin and (not origin.startswith("https://") or len(challenge) < 20):
+    if origin and (not origin.startswith("https://") or (not cloud and len(challenge) < 20)):
         raise RuntimeError("HTTPS için STUDIO_ORIGIN ve güçlü bir STUDIO_SETUP_CODE gerekli.")
     failures = defaultdict(list)
     lock = threading.Lock()
@@ -175,6 +205,8 @@ def create_app(root=None):
         return JSONResponse({"detail": str(exc)[:300]}, 422)
 
     def actor(request: Request):
+        if cloud:
+            return cloud.actor(request)
         with store.open() as db:
             user = db.one(
                 """SELECT m.id,m.name,m.role FROM sessions s JOIN members m ON m.id=s.member_id
@@ -194,11 +226,15 @@ def create_app(root=None):
 
     @app.get("/api/session")
     def session(request: Request):
-        with store.open() as db:
-            initial = not db.one("SELECT id FROM members LIMIT 1")
+        initial = False
+        if not cloud:
+            with store.open() as db:
+                initial = not db.one("SELECT id FROM members LIMIT 1")
         try:
             user = actor(request)
-        except HTTPException:
+        except HTTPException as exc:
+            if exc.status_code not in (401, 403):
+                raise
             user = None
         return dict(
             initial=initial,
@@ -212,7 +248,8 @@ def create_app(root=None):
             ai_host=urlsplit(os.getenv("STUDIO_AI_URL", "")).hostname if user and ai else None,
             prompt=assistance.VERSION,
             parquet=parquet_enabled,
-            postgres=bool(store.url),
+            postgres=bool(cloud or store.url),
+            supabase=bool(cloud),
         )
 
     @app.post("/api/auth/{mode}")
@@ -224,6 +261,12 @@ def create_app(root=None):
             failures[key] = [t for t in failures[key] if t > time.time() - 60]
             require(len(failures[key]) < 15, "Bir dakika sonra tekrar deneyin.", 429)
             failures[key].append(time.time())
+        if cloud:
+            response = cloud.login(mode, body, bool(origin))
+            with lock:
+                if failures[key]:
+                    failures[key].pop()
+            return response
         with store.open(True) as db:
             user = db.one("SELECT * FROM members WHERE login=? AND active=1", login)
             if mode == "login":
@@ -281,6 +324,8 @@ def create_app(root=None):
 
     @app.post("/api/logout")
     def logout(request: Request):
+        if cloud:
+            return cloud.logout(request)
         with store.open(True) as db:
             db.sql("DELETE FROM sessions WHERE token=?", sha(request.cookies.get("studio", "")))
         response = JSONResponse({"ok": True})
@@ -289,6 +334,8 @@ def create_app(root=None):
 
     @app.get("/api/team")
     def team(user=Depends(actor)):
+        if cloud:
+            return cloud.rpc(user, "team")
         with store.open() as db:
             return db.all("SELECT id,name,role,active,created_at FROM members ORDER BY created_at")
 
@@ -296,6 +343,9 @@ def create_app(root=None):
     def invite(role: str, user=allow(OWNER)):
         require(role in ROLES and role != "owner", "Geçersiz rol.")
         code = secrets.token_urlsafe(24)
+        if cloud:
+            cloud.rpc(user, "invite", role=role, digest=sha(code))
+            return {"code": code}
         with store.open(True) as db:
             db.sql(
                 "INSERT INTO invites VALUES(?,?,?,?)",
@@ -309,6 +359,8 @@ def create_app(root=None):
 
     @app.post("/api/team/{mid}/toggle")
     def toggle(mid: str, user=allow(OWNER)):
+        if cloud:
+            return cloud.rpc(user, "toggle", target=mid)
         with store.open(True) as db:
             require(
                 mid != user["id"] and db.one("SELECT id FROM members WHERE id=? AND role<>'owner'", mid),
@@ -319,14 +371,34 @@ def create_app(root=None):
             db.audit(user, "Üye durumu değişti", mid)
         return {"ok": True}
 
+    @app.post("/api/team/{mid}/role/{role}")
+    def role_change(mid: str, role: str, user=allow(OWNER)):
+        require(role in ROLES and role != "owner" and mid != user["id"], "Geçersiz rol.")
+        if cloud:
+            return cloud.rpc(user, "role", target=mid, role=role)
+        with store.open(True) as db:
+            require(
+                db.one("SELECT id FROM members WHERE id=? AND role<>'owner'", mid),
+                "Üye bulunamadı.",
+                404,
+            )
+            db.sql("UPDATE members SET role=? WHERE id=?", role, mid)
+            db.sql("DELETE FROM sessions WHERE member_id=?", mid)
+            db.audit(user, "Rol değişti", mid + " · " + role)
+        return {"ok": True}
+
     @app.get("/api/audit")
     def audit(user=allow(OWNER)):
+        if cloud:
+            return cloud.rpc(user, "audit")
         with store.open() as db:
             return db.all("""SELECT a.*,m.name,d.title FROM audit_events a JOIN members m ON m.id=a.member_id
                              LEFT JOIN datasets d ON d.id=a.dataset_id ORDER BY a.happened DESC LIMIT 300""")
 
     @app.get("/api/datasets")
     def datasets(user=allow(READER)):
+        if cloud:
+            return cloud.rpc(user, "datasets")
         with store.open() as db:
             data = db.all("""SELECT d.id,d.title,d.kind,d.revision,d.updated_at,d.summary,m.name,
                          (SELECT count(*) FROM releases WHERE dataset_id=d.id) AS versions
@@ -401,8 +473,8 @@ def create_app(root=None):
                 "İki dosyanın toplamı 15 MB sınırını aşmamalı.",
             )
             ingest.match_answers(rows, key_name, key_blob)
-            supplemental = (uid(), key_name, sha(key_blob), key_blob)
-        sid, checksum = uid(), sha(blob)
+            supplemental = (identifier() if cloud else uid(), key_name, sha(key_blob), key_blob)
+        sid, checksum = (identifier() if cloud else uid()), sha(blob)
         for r in rows:
             r.update(
                 rights=rights,
@@ -411,6 +483,34 @@ def create_app(root=None):
                 editors=[user["id"]],
                 answer_sha=supplemental[2] if supplemental else "",
             )
+        if cloud:
+            if did:
+                d = cloud.load(user, did, revision)
+                require(kind == d["kind"], "Aynı türde dosya ekleyin.")
+            else:
+                did = identifier()
+                d = dict(
+                    id=did,
+                    title=title.strip() or Path(name).stem[:140],
+                    kind=kind,
+                    rows=[],
+                    locks={},
+                    revision=0,
+                    sources=[],
+                )
+            sources = [(sid, name, blob)]
+            if supplemental:
+                sources.append((supplemental[0], supplemental[1], supplemental[3]))
+            digests = {x["digest"] for x in d["sources"]}
+            for _, _, content in sources:
+                require(sha(content) not in digests, "Bu dosya daha önce eklendi.", 409)
+                digests.add(sha(content))
+            require(
+                len(rows) + len(d["rows"]) <= ingest.MAX_ROWS, "Bir sette en fazla 3.000 kayıt olabilir."
+            )
+            d["rows"].extend(rows)
+            cloud.save(user, d, "upload", f"{name} · {len(rows)} kayıt", sources=sources)
+            return {"id": did, "summary": d["summary"]}
         with store.open(True) as db:
             if did:
                 d = get_dataset(db, did, revision)
@@ -474,6 +574,10 @@ def create_app(root=None):
 
     @app.get("/api/datasets/{did}")
     def dataset(did: str, user=allow(READER)):
+        if cloud:
+            d = cloud.load(user, did)
+            d.pop("locks")
+            return d
         with store.open() as db:
             d = get_dataset(db, did)
             d.pop("locks")
@@ -484,29 +588,37 @@ def create_app(root=None):
 
     @app.get("/api/source/{sid}")
     def original(sid: str, user=allow(READER)):
-        with store.open() as db:
-            s = db.one("SELECT name,content FROM sources WHERE id=?", sid)
+        with unit() as db:
+            s = (
+                cloud.source(user, sid)
+                if cloud
+                else db.one("SELECT name,content FROM sources WHERE id=?", sid)
+            )
             require(s, "Kaynak bulunamadı.", 404)
             ext = Path(s["name"]).suffix.lower()
             return as_file(s["content"], "source-" + sid[:8] + ext, "application/octet-stream")
 
     @app.get("/api/source/{sid}/preview/{page}")
     def preview(sid: str, page: int, user=allow(READER)):
-        with store.open() as db:
-            s = db.one("SELECT name,content FROM sources WHERE id=?", sid)
+        with unit() as db:
+            s = (
+                cloud.source(user, sid)
+                if cloud
+                else db.one("SELECT name,content FROM sources WHERE id=?", sid)
+            )
         require(s, "Kaynak bulunamadı.", 404)
         return Response(ingest.preview(s["name"], s["content"], page), media_type="image/png")
 
     @app.get("/api/datasets/{did}/sheet")
     def review_sheet(did: str, user=allow(READER)):
-        with store.open() as db:
-            d = get_dataset(db, did)
+        with unit() as db:
+            d = read_set(db, user, did)
             return as_file(package.sheet(d["rows"], d["kind"]), "review-" + did[:8] + ".csv", "text/csv")
 
     @app.post("/api/datasets/{did}/edit/{rid}")
     def edit(did: str, rid: str, body: Edit, user=allow(WRITER)):
-        with store.open(True) as db:
-            d = get_dataset(db, did, body.revision)
+        with unit(True) as db:
+            d = read_set(db, user, did, body.revision)
             r = locate(d, rid)
             require(
                 body.data.keys() == r["data"].keys()
@@ -527,24 +639,30 @@ def create_app(root=None):
                 r["ai"] = dict(model=ai, prompt=assistance.VERSION)
             if user["id"] not in r["editors"]:
                 r["editors"].append(user["id"])
+            if cloud:
+                cloud.save(user, d, "edit", rid)
+                return {"ok": True}
             save(db, d)
             db.audit(user, "Kayıt düzenlendi", rid, did)
         return {"ok": True}
 
     @app.post("/api/datasets/{did}/suggest/{rid}")
     def suggest(did: str, rid: str, body: Version, user=allow(WRITER)):
-        with store.open(True) as db:
-            d = get_dataset(db, did, body.revision)
+        with unit(True) as db:
+            d = read_set(db, user, did, body.revision)
             r = locate(d, rid)
             require(r["rights"] and ai, "Kaynak izni ve AI bağlantısı gerekli.")
-            db.audit(user, "AI önerisi istendi", rid, did)
+            if cloud:
+                cloud.rpc(user, "suggest", did=did, detail=rid)
+            else:
+                db.audit(user, "AI önerisi istendi", rid, did)
         return assistance.propose(d["kind"], r)
 
     @app.post("/api/datasets/{did}/fill")
     def fill(did: str, body: ApplySuggestions, user=allow(WRITER)):
         require(ai, "Model ayarı gerekli.")
-        with store.open(True) as db:
-            d = get_dataset(db, did, body.revision)
+        with unit(True) as db:
+            d = read_set(db, user, did, body.revision)
             permitted = {"subject", "topic"}
             if d["kind"] == "question":
                 permitted.update(("correct_answer", "solution"))
@@ -563,6 +681,9 @@ def create_app(root=None):
                 if user["id"] not in r["editors"]:
                     r["editors"].append(user["id"])
                 r.update(ai=dict(model=ai, prompt=assistance.VERSION), note="", reviewer=None)
+            if cloud:
+                cloud.save(user, d, "fill", ", ".join(body.changes))
+                return {"ok": True}
             save(db, d)
             db.audit(user, "Eksik alanlar dolduruldu", ", ".join(body.changes), did)
         return {"ok": True}
@@ -572,8 +693,8 @@ def create_app(root=None):
         require(body.decision in ("approved", "rejected", "pending"), "Karar geçersiz.")
         if body.decision == "rejected":
             require(body.note.strip(), "Ret gerekçesini yazın.")
-        with store.open(True) as db:
-            d = get_dataset(db, did, body.revision)
+        with unit(True) as db:
+            d = read_set(db, user, did, body.revision)
             selected = set(body.ids)
             records = [r for r in d["rows"] if r["id"] in selected]
             require(len(selected) == len(records), "Kayıt bulunamadı.")
@@ -598,6 +719,14 @@ def create_app(root=None):
                     note=body.note.strip(),
                     reviewer=user["id"] if body.decision != "pending" else None,
                 )
+            if cloud:
+                cloud.save(
+                    user,
+                    d,
+                    "review",
+                    body.decision + " · " + body.note + " · " + ", ".join(sorted(selected)),
+                )
+                return {"ok": True}
             save(db, d)
             db.audit(
                 user,
@@ -611,22 +740,35 @@ def create_app(root=None):
 
     @app.post("/api/datasets/{did}/release")
     def publish(did: str, body: Version, user=allow(OWNER)):
-        with store.open(True) as db:
-            d = get_dataset(db, did, body.revision)
-            version = db.one("SELECT count(*) AS n FROM releases WHERE dataset_id=?", did)["n"] + 1
-            require(
-                not db.one(
-                    "SELECT id FROM releases WHERE dataset_id=? AND revision=?", did, body.revision
-                ),
-                "Bu sürüm zaten paketlendi.",
-                409,
-            )
+        with unit(True) as db:
+            d = read_set(db, user, did, body.revision)
+            if cloud:
+                version = d["versions"] + 1
+            else:
+                version = db.one("SELECT count(*) AS n FROM releases WHERE dataset_id=?", did)["n"] + 1
+                require(
+                    not db.one(
+                        "SELECT id FROM releases WHERE dataset_id=? AND revision=?", did, body.revision
+                    ),
+                    "Bu sürüm zaten paketlendi.",
+                    409,
+                )
             require(not body.parquet or parquet_enabled, "Parquet için pyarrow kurulmalı.")
             rows = [r for r in d["rows"] if r["state"] != "rejected"]
             blob, manifest = package.build(d, rows, version, body.parquet)
             for r in rows:
                 for key in r["keys"]:
                     d["locks"][key] = r["split"]
+            if cloud:
+                release = identifier()
+                cloud.save(
+                    user,
+                    d,
+                    "publish",
+                    f"v{version} · {len(rows)} kayıt",
+                    release=(release, blob, manifest),
+                )
+                return {"id": release}
             save(db, d, advance=False)
             release = uid()
             db.sql(
@@ -646,6 +788,8 @@ def create_app(root=None):
 
     @app.get("/api/releases")
     def releases(user=Depends(actor)):
+        if cloud:
+            return cloud.rpc(user, "releases")
         with store.open() as db:
             result = db.all("""SELECT r.id,r.dataset_id,r.revision,r.version,r.details,r.digest,r.created_at,d.title,d.kind
                                FROM releases r JOIN datasets d ON d.id=r.dataset_id ORDER BY r.created_at DESC""")
@@ -655,6 +799,10 @@ def create_app(root=None):
 
     @app.get("/api/releases/{release}/zip")
     def download(release: str, user=allow(ENGINEER)):
+        if cloud:
+            item = cloud.rpc(user, "download", target=release)
+            data = cloud.read(user, item)
+            return as_file(data, f"dataset-{release[:8]}-v{item['version']}.zip", "application/zip")
         with store.open(True) as db:
             item = db.one("SELECT * FROM releases WHERE id=?", release)
             require(item, "Sürüm bulunamadı.", 404)
@@ -666,12 +814,16 @@ def create_app(root=None):
 
     @app.get("/api/experiments")
     def experiments(user=allow(ENGINEER)):
+        if cloud:
+            return cloud.rpc(user, "experiments")
         with store.open() as db:
             return db.all("""SELECT e.*,m.name,r.version,d.title FROM experiments e JOIN members m ON m.id=e.member_id
              JOIN releases r ON r.id=e.release_id JOIN datasets d ON d.id=r.dataset_id ORDER BY e.created_at DESC""")
 
     @app.post("/api/releases/{release}/experiment")
     def experiment(release: str, body: Run, user=allow(ENGINEER)):
+        if cloud:
+            return cloud.rpc(user, "experiment", target=release, **body.model_dump())
         with store.open(True) as db:
             item = db.one("SELECT dataset_id FROM releases WHERE id=?", release)
             require(item, "Sürüm bulunamadı.", 404)
