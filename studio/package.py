@@ -8,6 +8,7 @@ import zipfile
 from validator import SPLITS
 
 from .db import now, sha
+from .curriculum_alignment import alignment
 from .quality import bind_split, lock_keys
 
 FORMATS = {
@@ -152,6 +153,9 @@ def build(dataset, rows, version, parquet=False):
             )
             for r in group
         ]
+        if kind == "question":
+            for item in items:
+                item["curriculum_alignment"] = alignment(item)
         files[f"canonical/{split}.jsonl"] = lines(items)
         if parquet and items:
             import pyarrow as pa
