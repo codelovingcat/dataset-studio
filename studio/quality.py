@@ -119,6 +119,8 @@ def inspect(dataset):
             err.append("Sınav yılı dört basamaklı olmalı")
         if not r["rights"]:
             err.append("Kaynak kullanım izni doğrulanmadı")
+        if r.get("inferred_fields"):
+            warn.append("Otomatik konu/ders önerisini kontrol edin")
         if PII.search("\n".join(d.values())):
             err.append("Olası kişisel veri")
         if any("�" in v for v in d.values()):
@@ -206,7 +208,8 @@ def overview(rows):
         rejected=len(rows) - len(active),
         issues=sum(bool(r["errors"]) for r in active),
         warnings=sum(bool(r["warnings"]) for r in active),
-        pending=sum(r["state"] == "pending" for r in active),
+        pending=sum(r["state"] == "pending" and not r["errors"] for r in active),
+        pending_total=sum(r["state"] == "pending" for r in active),
         approved=sum(r["state"] == "approved" and not r["errors"] for r in active),
         **{k: sum(r["split"] == k for r in active) for k in SPLITS},
     )
