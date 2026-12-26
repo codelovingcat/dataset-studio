@@ -44,6 +44,24 @@ class WorkspaceTests(unittest.TestCase):
         self.join(client, role, code)
         return client
 
+    def test_preparation_template_endpoints(self):
+        for kind in ingest.KINDS:
+            path = "/api/template/" + kind
+            self.assertEqual(self.client().get(path).status_code, 401)
+            self.assertEqual(self.client().get(path + "/prompt").status_code, 401)
+            prompt = self.owner.get(path + "/prompt")
+            self.assertEqual(prompt.status_code, 200)
+            self.assertIn(kind, prompt.json()["prompt"])
+            self.assertTrue(prompt.json()["version"])
+            for fmt in ("csv", "csv-example", "jsonl"):
+                response = self.owner.get(path, params={"format": fmt})
+                self.assertEqual(response.status_code, 200)
+                self.assertIn("attachment;", response.headers["content-disposition"])
+            self.assertEqual(self.owner.get(path, params={"format": "html"}).status_code, 422)
+        self.assertEqual(self.owner.get("/api/template/invalid/prompt").status_code, 422)
+        engineer = self.member("engineer")
+        self.assertEqual(engineer.get("/api/template/text/prompt").status_code, 403)
+
     def test_sessions_and_roles(self):
         self.assertEqual(self.client().get("/api/datasets").status_code, 401)
         self.assertEqual(TestClient(self.app).post("/api/logout").status_code, 403)
