@@ -392,7 +392,7 @@ TOPIC_RULES = (
     ("Matematik", "Oran ve orantı", r"\b(?:oran[ıi]?|orant[ıi])\b"),
     ("Matematik", "Hareket problemleri", r"\b(?:km/saat|km/sa|h[ıi]zla|yolculuk|sabit\s+h[ıi]z)\b"),
     ("Matematik", "Birinci dereceden denklemler", r"\b(?:birinci|1\.)\s+dereceden\s+(?:bir\s+)?denklem\w*|\b\d+\s*x\s*[+\-−=]"),
-    ("Matematik", "Üslü ifadeler", r"\b[üu]sl[üu]\w*|\b[üu]s(?:s[üu])?\b|(?<![a-z])\d+(?:[²³]|\^[0-9])"),
+    ("Matematik", "Üslü ifadeler", r"\b[üu]sl[üu]\w*|\b[üu]s(?:s[üu])?\b|(?<!\w)\d+(?:[²³]|\^[0-9])"),
     ("Matematik", "Köklü ifadeler", r"\bkarek[öo]k\w*|\bk[öo]kl[üu]\s+ifade|√"),
     ("Matematik", "Kesirler", r"\bkesir\w*|\bpayda\w*"),
     ("Matematik", "Kümeler", r"\bk[üu]me\w*|\bkesi[şs]im\w*"),
@@ -428,6 +428,14 @@ def infer_question_metadata(data):
     hits = [(s, t) for s, t, pattern in TOPIC_RULES
             if (not selected or selected == key(s) or
                 (selected == "geometri" and t.startswith("Geometri ·"))) and pattern.search(question)]
+    # A linear term in x² - 5x + 6 does not make the equation linear.
+    powers = re.findall(r"(?i)(?<![a-z])x[ \t]*(\^[ \t]*\d+|[²³⁴⁵⁶⁷⁸⁹])", question)
+    if powers:
+        hits = [(s, t) for s, t in hits if t != "Birinci dereceden denklemler"]
+        if (not hits and selected in ("", "matematik")
+                and all(p == "²" or p[1:].strip() == "2" for p in powers)
+                and re.search(r"(?i)\bdenklem\w*|=[ \t]*0\b", question)):
+            hits.append(("Matematik", "İkinci dereceden denklemler"))
     # Avoid tagging incidental f(x), powers or linear terms ahead of an explicit calculus topic.
     topics = {t for _, t in hits}
     if topics & {"Türev", "İntegral", "Limit", "Polinomlar", "İkinci dereceden denklemler"}:

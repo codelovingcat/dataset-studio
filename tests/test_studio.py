@@ -652,6 +652,19 @@ class ProcessingTests(unittest.TestCase):
         raw = "İlk soru bir test mi?\nCevap: Hayır\n2. İkinci soru?"
         self.assertEqual(len(ingest.parse("test.txt", raw.encode(), "question", {})), 2)
 
+    def test_quadratics_are_not_linear_terms_or_numeric_exponents(self):
+        for question, topic in (
+            ("x² - 5x + 6 = 0 denkleminin kökleri nelerdir?", "İkinci dereceden denklemler"),
+            ("2x^2 + 5x − 3 = 0 ise x kaçtır?", "İkinci dereceden denklemler"),
+            ("x³ + 3x = 0 denkleminin kökleri nelerdir?", None),
+            ("f(x) = x² + 5x ise f(1) nedir?", "Fonksiyonlar"),
+            ("2³ kaçtır?", "Üslü ifadeler"),
+            ("2x + 4 = 0 ise x kaçtır?", "Birinci dereceden denklemler"),
+        ):
+            with self.subTest(question=question):
+                result = ingest.infer_question_metadata({"question_text": question})
+                self.assertEqual(result.get("topic"), topic)
+
     def test_mixed_labels_do_not_mask_subject_topic_or_alias(self):
         raw = ("TYT Karma Testi\r\nDers: KARMA\r\nKonu: Otomatik\r\n"
                "Soru 1: Bir üçgenin iç açıları toplamı nedir?\r\n"
