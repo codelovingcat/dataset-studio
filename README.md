@@ -35,30 +35,33 @@ Linux ve macOS'ta aynı komutlar için `.venv/bin/python` kullan. Port doluysa `
 - Soru setlerinde ortak konuyu boş bırakırsan sistem yerel kurallarla her soruya ayrı ders/konu önerisi yapar. Açıkça verilen alanlar korunur. Bu ilk sınıflandırıcı tam bir müfredat kataloğu değildir; belirsiz kayıtlar incelemede kalır. Eski taslaklarda **Konuları otomatik tamamla** kullanılabilir. Yapılandırılmış AI bağlantısı varsa mevcut **AI ile tamamla** iş akışı kullanılabilir; harici modele otomatik veri gönderilmez.
 - Kaynak referansı varsayılan olarak dosya adıdır; tek başına kullanım izni değildir. Kullanım hakkı beyanını dosya yüklerken veya **Toplu kaynak izni** ile seçili dosyanın taslaklarında kaydet. Sentetik etiket, otomatik bir izin doğrulaması değildir.
 - Hatalı kayıtlar **Hatalı** sekmesinde; hatasız ama onaylanmamış kayıtlar **Onay bekleyen** sekmesinde görünür. Uyarılar diğer durumlarla birlikte bulunabilir.
-- Yönetici, başka bir hazırlayanın hatasız kaydını onaylayabilir. Kendi kaydında **Öz kontrolü tamamla (test)** kullanılabilir, ancak gerçek sürüm için bağımsız inceleyen gerekir.
-- **Taslağı sil** yalnızca yöneticiye açıktır ve onaylı kayıt ya da yayımlanmış sürüm içermeyen seti arşivler. Orijinal dosyalar, işlem geçmişi ve eski sürümler silinmez. **Arşiv** üzerinden geri yüklenebilir. Aynı dosyanın aynı sete yeniden eklenmesi içerik özetiyle engellenir; yeni set olarak yüklenebilir.
+- **Onay bekleyen** sayacı hatasız taslakları sayar. Sayaca tıklayıp bir set seçtiğinde yalnızca bu kayıtlar açılır. **Konu eksik** ve **İzin eksik** sekmeleri düzeltme gereken kayıtları ayırır.
+- Yönetici, içeriği ve kaynağı kontrol ettikten sonra kendi hatasız kayıtlarını **Yönetici olarak onayla** ile onaylayabilir. Başka bir inceleyen de kendi hazırlamadığı kayıtları onaylayabilir. Ön kontrol, onay yerine geçmez. Düzenleme önceki onayı kaldırır.
+- Kendi çalışmasını onaylayan yönetici işlem geçmişinde belirtilir. Bu tür karar içeren paketin manifestinde `gate=owner_review` ve `owner_approvals` sayısı bulunur. Diğer paketler `independent_review` olarak kalır. Yeni paketler için depodaki güncel `training_input.py` kullanılır.
+- **Taslağı sil** yöneticiye açıktır. Listeden **Sil** ile de aynı işlem yapılır. Onaylı kayıt ya da yayımlanmış sürüm içeren setler korunur. Arşivlenen setler **Arşiv** üzerinden geri yüklenebilir. Ham dosyalar ve işlem geçmişi saklanır.
+- **Örnekle dene** veya aynı içerik türünde birebir aynı dosya ve varsa aynı cevap anahtarını tekrar yükleme, en son güncellenmiş etkin seti açar. İkinci denemedeki başlık, izin ve alanlar mevcut düzenlemeleri değiştirmez. Sette değişiklik için kaydı aç. Aynı dosyayı açık sete tekrar ekleme engellenir.
 
 ## SQLite ile ilk veri setini dene
 
 1. İlk hesap yöneticidir. Ad, kullanıcı adı ve en az 10 karakterli parola belirle. Parola sıfırlama ekranı henüz yok.
 2. **Örnekle dene** ile hazırlanmış altı matematik kaydını aç. **Hatalı** filtresinde iki kayıt görmelisin.
 3. Beşinci kayıtta `18 + 9` işleminin cevabını `27` olarak düzelt, çözümü kontrol et. Altıncı kayıtta `3x = 21` için eksik çözümü tamamla. Her kaydı ayrı ayrı kaydet.
-4. **Ekip → Davet kodu oluştur → İnceleyen** yoluyla tek kullanımlık kod oluştur. Davet 24 saat geçerli. İnceleyen aynı sunucuda ayrı bir tarayıcı profilinden **Davet koduyla katıl** ile hesap açar.
-5. İnceleyen, içeriği ve kaynağı kontrol eder. Hatalı kaydı gerekçeyle reddedebilir. Etkin her kayıt, onu yüklememiş ve değiştirmemiş bir hesaptan onay almalıdır. Hesapların gerçekten farklı kişilere ait olduğunu ekip yönetir.
+4. Bağımsız inceleme istiyorsan **Ekip → Davet kodu oluştur → İnceleyen** yoluyla tek kullanımlık kod oluştur. Davet 24 saat geçerli. İnceleyen aynı sunucuda ayrı bir tarayıcı profilinden **Davet koduyla katıl** ile hesap açar.
+5. Kayıtları tek tek incele. Kaynağı, çözümleri ve izinleri kontrol edip onay kutusunu işaretle. Yönetici kendi kayıtlarını da onaylayabilir. Hatalı kaydı gerekçeyle reddedebilirsin.
 6. Yönetici ekranını yenile. **Sürüm oluştur → Sürümü paketle** adımlarını izle. **Sürümler → ZIP indir** ile paketi al. Örnek set yalnızca iş akışını denemek içindir.
 
 İnceleme CSV'si taslak ve retleri de içerir. Sadece onaylı sürüm ZIP'ini eğitime ver. Her düzenleme kaydı tekrar incelemeye açar. Başkası veri setini değiştirdiyse eski ekranın kaydı ezmesi engellenir. Eski sürümlere ait ZIP'ler sabit kalır.
 
 ## Kendi kaynakların
 
-**Yeni veri seti** ile dosya seç, sürükleyip bırak veya metin yapıştır. Desteklenen uzantılar PDF, DOCX, XLSX, CSV, TSV, JSON, JSONL, TXT, MD, JPG, JPEG, PNG ve WEBP. Metinler UTF-8 olmalı. JSON için nesne, dizi veya `records` listesi kullanılabilir. Şablonları ve veri türüne özel hazır promptları **Yeni veri seti** veya **Kılavuz** bölümünden alabilirsin.
+**Yeni veri seti** ile dosya seç, sürükleyip bırak veya metin yapıştır. Desteklenen uzantılar PDF, DOCX, XLSX, CSV, TSV, JSON, JSONL, TXT, MD, JPG, JPEG, PNG ve WEBP. Metinler UTF-8 olmalı. JSON için nesne, dizi veya `records` listesi kullanılabilir. Şablonları ve veri türüne özel hazır promptları **Promptlar** menüsünden, set içindeki **Hazır prompt** bağlantısından veya **Yeni veri seti** bölümünden alabilirsin.
 
 ### Harici yapay zekâ ile ortak veri standardı
 
 1. İçerik türünü seç ve CSV (boş başlık) veya JSONL (sentetik örnek) şablonunu indir. Dolu CSV örneği de bulunur.
 2. Ham kaynak belgeni ve şablonu tercih ettiğin AI aracına ekle. **Hazır promptu göster → Promptu kopyala** ile sürümlü kuralları yapıştır. Harici servise yalnızca paylaşım izni olan, kişisel veri içermeyen kaynak gönder.
 3. Modelin oluşturduğu dosyayı indir, aynı türdeki veri setine yükle. Sentetik örnek satırları gerçek veri olarak yükleme; asıl belgeyi ve modelin inceleme notunu inceleyenin erişebileceği yerde sakla.
-4. Kalite kontrollerinden ve bağımsız akademik onaydan sonra yönetici sürüm oluşturur. Eğitim yalnızca onaylı paketle yapılır. Prompt kuralları tek başına model çıktısının doğruluğunu garanti etmez; inceleme zorunludur.
+4. Kalite kontrollerinden ve akademik onaydan sonra yönetici sürüm oluşturur. Eğitim yalnızca onaylı paketle yapılır. Prompt kuralları tek başına model çıktısının doğruluğunu garanti etmez; inceleme zorunludur.
 
 Bu akış ücretli bir AI API entegrasyonu gerektirmez. Ham belgeyi doğrudan yükleme seçeneği de korunur.
 
@@ -71,6 +74,8 @@ Bu akış ücretli bir AI API entegrasyonu gerektirmez. Ham belgeyi doğrudan y�
 | Bilgi metni | `text` | CPT, RAG |
 
 Ders, konu, dil, kaynak ve kullanım izni onay için zorunlu. Varsayılan dil `tr`, kaynak ise dosya adıdır. Belge adından daha açıklayıcı bir referans girmen önerilir. Yükleme ekranındaki ders ve konu, dosyada boş bırakılan alanları tamamlar. Dosyadaki onay ve izin sütunlarına güvenilmez. Kod, konu, ünite, sınıf, müfredat sürümü, sınav yılı, zorluk ve kaynak kayıt kodu gibi alanlar düzenlenebilir.
+
+Soru setinde sınıf, program, sınav yılı, zorluk, kazanım kodu ve müfredat sürümü isteğe bağlıdır. Kaynak kayıt kodu yalnızca ayrı cevap anahtarı eşleştirmesinde zorunludur. Varyant grubu, aynı sorunun türevlerini birlikte tutar. Bilinmeyen bilgileri boş bırak.
 
 **Ayrı cevap anahtarı** için örnek soru tablosu aşağıdadır.
 
@@ -108,7 +113,7 @@ Varsayılan SQLite dosyası `~/.dataset-studio/studio.sqlite3` altında. Kullan�
 
 | Rol | Yetkiler |
 | --- | --- |
-| Yönetici | Ekip, kayıtlar, diğer kişilerin çalışmalarını inceleme, sürüm, indirme ve deney |
+| Yönetici | Ekip, kayıtlar, kendi ve diğer üyelerin çalışmalarını onaylama, sürüm, indirme ve deney |
 | Hazırlayan | Kaynak yükleme, düzenleme, AI önerilerini seçme |
 | İnceleyen | Kaynakları görme, onaylama, gerekçeli ret ve yeniden açma |
 | AI mühendisi | Onaylı sürüm indirme ve deney kaydı |

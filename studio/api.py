@@ -157,6 +157,7 @@ class Decision(Version):
     note: str = Field("", max_length=800)
     checked: bool = False
     original_checked: bool = False
+    owner_approval: bool = False
 
 
 class Run(BaseModel):
@@ -514,7 +515,7 @@ def create_app(root=None):
             kind,
             dict(
                 source_ref=ref,
-                subject=subject,
+                subject="" if kind == "question" and ingest.key(subject) in ("karma", "otomatik") else subject,
                 topic="" if ingest.key(topic) in ("karma", "otomatik") else topic,
                 program=program,
                 grade=grade,
@@ -551,6 +552,10 @@ def create_app(root=None):
                 d = read_set(None, user, did, revision)
                 require(kind == d["kind"], "Aynı türde dosya ekleyin.")
             else:
+                existing = cloud.rpc(user, "lookup_upload", kind=kind, digest=checksum,
+                                     answer_digest=supplemental[2] if supplemental else "")
+                if existing:
+                    return {**existing, "reused": True}
                 did = identifier()
                 d = dict(
                     id=did,
@@ -588,6 +593,21 @@ def create_app(root=None):
                     "Bir sette en fazla 3.000 kayıt olabilir.",
                 )
             else:
+                # Store serializes writers in both SQLite and PostgreSQL.
+                candidates = db.all(
+                    """SELECT d.id,d.summary FROM datasets d JOIN sources s ON d.id=s.dataset_id
+                       WHERE d.kind=? AND s.digest=? ORDER BY d.updated_at DESC, d.id""",
+                    kind, checksum,
+                )
+                for item in candidates:
+                    summary = json.loads(item["summary"])
+                    if summary.get("archived"):
+                        continue
+                    payload = db.one("SELECT payload FROM datasets WHERE id=?", item["id"])
+                    if any(r["source_sha"] == checksum and
+                           r.get("answer_sha", "") == (supplemental[2] if supplemental else "")
+                           for r in json.loads(payload["payload"])["rows"]):
+                        return {"id": item["id"], "summary": upgrade_summary(summary), "reused": True}
                 did = uid()
                 title = title.strip() or Path(name).stem[:140]
                 db.sql(
@@ -798,6 +818,7 @@ def create_app(root=None):
                     d["locks"].setdefault("row:" + rid, matches.pop())
             data = {k: ingest.clean(v, k) for k, v in body.data.items()}
             r.pop("self_checked", None)
+            r.pop("owner_approved_by", None)
             r["inferred_fields"] = [k for k in r.get("inferred_fields", []) if data[k] == r["data"][k]]
             r.update(
                 data=data,
@@ -872,17 +893,19 @@ def create_app(root=None):
             selected = set(body.ids)
             records = [r for r in d["rows"] if r["id"] in selected]
             require(len(selected) == len(records), "Kayıt bulunamadı.")
+            own_count = 0
             for r in records:
+                r.pop("owner_approved_by", None)
                 if body.decision == "approved":
                     require(
                         r["method"] != "OCR" or body.original_checked,
                         "OCR metnini asıl görselle karşılaştırıp doğrulayın.",
                     )
-                    require(
-                        user["id"] not in r["editors"],
-                        "Kendi hazırladığınız kaydı onaylayamazsınız.",
-                        403,
-                    )
+                    if user["id"] in r["editors"]:
+                        require(user["role"] == "owner" and body.owner_approval,
+                                "Kendi kaydınız için açık yönetici onayı gereklidir.", 403)
+                        r["owner_approved_by"] = user["id"]
+                        own_count += 1
                     require(
                         r["state"] == "pending" and not r["errors"] and body.checked,
                         "Önce hataları giderip akademik kontrolü doğrulayın.",
@@ -894,12 +917,13 @@ def create_app(root=None):
                     note=body.note.strip(),
                     reviewer=user["id"] if body.decision != "pending" else None,
                 )
+            mode = f" · Yönetici kendi kaydını onayladı ({own_count})" if own_count else ""
             if cloud:
                 cloud.save(
                     user,
                     d,
                     "review",
-                    body.decision + " · " + body.note + " · " + ", ".join(sorted(selected)),
+                    body.decision + mode + " · " + body.note + " · " + ", ".join(sorted(selected)),
                 )
                 return {"ok": True}
             save(db, d)
@@ -908,7 +932,7 @@ def create_app(root=None):
                 {"approved": "Onaylandı", "rejected": "Reddedildi", "pending": "Yeniden açıldı"}[
                     body.decision
                 ],
-                f"{len(records)} kayıt · {body.note.strip()} · {', '.join(sorted(selected))}",
+                f"{len(records)} kayıt{mode} · {body.note.strip()} · {', '.join(sorted(selected))}",
                 did,
             )
         return {"ok": True}

@@ -200,7 +200,7 @@ button.deny,
 .topbar,
 header,
 .section,
-.stats > div,
+.stats > a,
 .templates a,
 .back,
 .smallInfo,
@@ -395,7 +395,7 @@ header .actions,
   grid-template-columns: repeat(4, minmax(0, 1fr));
   margin-top: 22px;
 }
-.stats > div,
+.stats > a,
 .panel,
 .scroll,
 .templates a,
@@ -405,9 +405,11 @@ header .actions,
   border-radius: 13px;
   box-shadow: var(--shadow);
 }
-.stats > div {
+.stats > a {
   padding: 18px 16px;
 }
+.stats > a { color: inherit; text-decoration: none; }
+.stats > a:hover, .stats > a[aria-current] { border-color: var(--purple); }
 .stats strong {
   display: block;
   font-size: 24px;
@@ -427,12 +429,12 @@ header .actions,
 }
 .mark.question,
 .mark.grid,
-.stats > div:nth-child(2) .mark {
+.stats > a:nth-child(2) .mark {
   background: #e8f1ff;
   color: #2b66c2;
 }
 .mark.curriculum,
-.stats > div:last-child .mark,
+.stats > a:last-child .mark,
 .mark.shield {
   background: #e3f8f1;
   color: #148268;
@@ -442,7 +444,7 @@ header .actions,
   color: #bb661d;
 }
 .mark.text,
-.stats > div:nth-child(3) .mark {
+.stats > a:nth-child(3) .mark {
   background: #ffecf0;
   color: #c54e66;
 }
@@ -984,11 +986,11 @@ pre {
   .drop > svg:last-child {
     display: none;
   }
-  .stats > div {
+  .stats > a {
     padding: 13px;
     gap: 8px;
   }
-  .stats > div .mark {
+  .stats > a .mark {
     width: 27px;
     height: 30px;
   }

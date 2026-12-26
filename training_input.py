@@ -16,8 +16,11 @@ def verify(blob, expected):
             raise ValueError("Arşiv beklenen boyutun üzerinde.")
         manifest = json.loads(z.read("manifest.json"))
         files = manifest["files"]
+        gate = manifest.get("gate")
+        own = manifest.get("owner_approvals", 0)
         if (
-            manifest.get("gate") != "independent_review"
+            type(own) is not int or not 0 <= own <= manifest["records"]
+            or gate != ("owner_review" if own else "independent_review")
             or manifest.get("schema_version") != "1.0"
             or manifest["counts"]["train"] < 1
             or manifest["records"] != sum(manifest["counts"].values())
@@ -34,10 +37,19 @@ def verify(blob, expected):
             data = z.read(name)
             if hashlib.sha256(data).hexdigest() != info["sha256"] or len(data) != info["bytes"]:
                 raise ValueError("Paket bütünlüğü bozulmuş.")
+        actual_own = 0
         for split, count in manifest["counts"].items():
             for mode in ["canonical", *manifest["formats"]]:
                 if len(z.read(f"{mode}/{split}.jsonl").splitlines()) != count:
                     raise ValueError("Kayıt sayıları uyuşmuyor.")
+            if "owner_approvals" in manifest:
+                for line in z.read(f"canonical/{split}.jsonl").splitlines():
+                    approval = json.loads(line).get("approval")
+                    if approval not in ("independent_review", "owner_self"):
+                        raise ValueError("Akademik onay bilgisi eksik.")
+                    actual_own += approval == "owner_self"
+        if actual_own != own:
+            raise ValueError("Yönetici onayı sayısı uyuşmuyor.")
     return manifest
 
 

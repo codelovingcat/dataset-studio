@@ -1,6 +1,6 @@
 # Dataset Studio ekip kurulumu
 
-Tek proje, tek özel ekip. Yerel SQLite ve klasik PostgreSQL kurulumları bağımsız kalır. Mevcut Dataset Studio projesinde dört migration zaten uygulandı. Yeni boş bir proje için yalnızca `supabase/migrations` altındaki SQL dosyalarını zaman sırasıyla uygula. `deploy/bootstrap.py` klasik mod içindir.
+Tek proje, tek özel ekip. Yerel SQLite ve klasik PostgreSQL kurulumları bağımsız kalır. Dataset Studio projesine beş migration uygulandı. Dört migration ile çalışan diğer kurulumlarda bu sürümden önce `20261226213606_review_workflow.sql` dosyasını uygula. Bu dosya mevcut RPC imzasını ve erişim kısıtlarını korur, tekrar yükleme denetimi ve yönetici onaylı paket desteği ekler. Önceden uygulanan migration dosyalarını yeniden çalıştırma. Yeni boş bir proje için yalnızca `supabase/migrations` altındaki SQL dosyalarını zaman sırasıyla uygula. `deploy/bootstrap.py` klasik mod içindir.
 
 ## İlk yönetici ve güvenli bağlantı
 

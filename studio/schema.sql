@@ -41,6 +41,7 @@ CREATE TABLE IF NOT EXISTS audit_events (
   action TEXT NOT NULL, detail TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS events_by_time ON audit_events(happened);
+CREATE INDEX IF NOT EXISTS sources_by_digest ON sources(digest);
 CREATE INDEX IF NOT EXISTS sources_by_dataset ON sources(dataset_id);
 CREATE INDEX IF NOT EXISTS sessions_by_member ON sessions(member_id);
 CREATE INDEX IF NOT EXISTS experiments_by_release ON experiments(release_id);

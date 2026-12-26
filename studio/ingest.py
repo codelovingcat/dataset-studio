@@ -368,6 +368,15 @@ def sections(text, kind):
 
 # Conservative local suggestions: no external model, no invented curriculum codes.
 TOPIC_RULES = (
+    ("Matematik", "Türev", r"\bt[üu]rev\w*"),
+    ("Matematik", "İntegral", r"\bintegral\w*|∫"),
+    ("Matematik", "Limit", r"\blimit\w*|\blim\b"),
+    ("Matematik", "Logaritma", r"\blog(?:aritma\w*|[₀-₉0-9]+)?\b"),
+    ("Matematik", "Trigonometri", r"\b(?:trigonometr\w*|sin|cos|tan|cot|sin[üu]s\w*|kosin[üu]s\w*)\b"),
+    ("Matematik", "Polinomlar", r"\bpolinom\w*"),
+    ("Matematik", "Diziler", r"\b(?:aritmetik|geometrik)\s+dizi\w*"),
+    ("Matematik", "Permütasyon ve kombinasyon", r"\b(?:perm[üu]tasyon|kombinasyon)\w*"),
+    ("Matematik", "İkinci dereceden denklemler", r"\b(?:ikinci|2\.)\s+dereceden\s+(?:bir\s+)?denklem\w*|\bdiskriminant\w*"),
     ("Matematik", "Geometri · Dikdörtgen", r"\bdikd[öo]rtgen\w*"),
     ("Matematik", "Geometri · Üçgenler", r"\b[üu][çc]gen\w*"),
     ("Matematik", "Geometri · Çember ve daire", r"\b(?:[çc]ember|daire|yar[ıi][çc]ap)\w*"),
@@ -377,11 +386,21 @@ TOPIC_RULES = (
     ("Matematik", "Yüzde problemleri", r"%\s*\d|\by[üu]zde\w*|\bindirim\w*"),
     ("Matematik", "Oran ve orantı", r"\b(?:oran[ıi]?|orant[ıi])\b"),
     ("Matematik", "Hareket problemleri", r"\b(?:km/saat|km/sa|h[ıi]zla|yolculuk|sabit\s+h[ıi]z)\b"),
-    ("Matematik", "Birinci dereceden denklemler", r"\bdenklem\w*|\b\d+\s*x\s*[+\-−=]"),
-    ("Matematik", "Üslü ifadeler", r"\b[üu]sl[üu]\w*|\b[üu]s(?:s[üu])?\b|[²³]"),
+    ("Matematik", "Birinci dereceden denklemler", r"\b(?:birinci|1\.)\s+dereceden\s+(?:bir\s+)?denklem\w*|\b\d+\s*x\s*[+\-−=]"),
+    ("Matematik", "Üslü ifadeler", r"\b[üu]sl[üu]\w*|\b[üu]s(?:s[üu])?\b|(?<![a-z])\d+(?:[²³]|\^[0-9])"),
     ("Matematik", "Köklü ifadeler", r"\bkarek[öo]k\w*|\bk[öo]kl[üu]\s+ifade|√"),
     ("Matematik", "Kesirler", r"\bkesir\w*|\bpayda\w*"),
     ("Matematik", "Kümeler", r"\bk[üu]me\w*|\bkesi[şs]im\w*"),
+    ("Türkçe", "Yazım kuralları", r"\byaz[ıi]m\s+(?:yanl[ıi][şs]|kural|hata)\w*"),
+    ("Türkçe", "Noktalama işaretleri", r"\bnoktalama\s+i[şs]aret\w*"),
+    ("Türkçe", "Fiilimsi", r"\bfiilimsi\w*"),
+    ("Fizik", "Kuvvet ve hareket", r"\b(?:ivme|net\s+kuvvet|s[üu]rt[üu]nme\s+kuvvet)\w*"),
+    ("Fizik", "Optik", r"\b(?:mercek|[ıi][şs][ıi][ğg][ıi]n\s+k[ıi]r[ıi]lmas[ıi]|yans[ıi]ma\s+a[çc][ıi]s[ıi])\w*"),
+    ("Kimya", "Asitler ve bazlar", r"\b(?:pH|asitler|bazlar|n[öo]tralle[şs]me)\b"),
+    ("Biyoloji", "Kalıtım", r"\b(?:genotip|fenotip|heterozigot|homozigot)\w*"),
+    ("Biyoloji", "Fotosentez", r"\bfotosentez\w*"),
+    ("Coğrafya", "İklim", r"\b(?:iklim|ya[ğg][ıi][şs]\s+rejimi)\w*"),
+    ("Tarih", "Millî Mücadele", r"\b(?:Amasya\s+Genelgesi|Erzurum\s+Kongresi|Kurtulu[şs]\s+Sava[şs][ıi])\w*"),
     ("Türkçe", "Sözcükte anlam", r"\b(?:e[şs]\s+anlam|z[ıi]t\s+anlam|mecaz\s+anlam)\w*"),
     ("Türkçe", "Paragraf", r"\b(?:paragraf|ana\s+d[üu][şs][üu]nce)\w*"),
     ("Fizik", "Elektrik", r"\b(?:voltaj|elektrik\s+ak[ıi]m[ıi]|ohm)\w*"),
@@ -393,14 +412,23 @@ TOPIC_RULES = tuple((s, t, re.compile(p, re.I)) for s, t, p in TOPIC_RULES)
 
 def infer_question_metadata(data):
     """Fill missing metadata only; ambiguous and unknown questions stay pending."""
-    if data.get("topic"):
-        return {}
+    subject, topic = data.get("subject", ""), data.get("topic", "")
+    if topic:
+        if subject:
+            return {}
+        subjects = {s for s, t, _ in TOPIC_RULES if key(t) == key(topic)}
+        return {"subject": subjects.pop()} if len(subjects) == 1 else {}
     question = data.get("question_text", "")
-    subject = data.get("subject", "")
+    selected = key(subject)
     hits = [(s, t) for s, t, pattern in TOPIC_RULES
-            if (not subject or key(subject) == key(s)) and pattern.search(question)]
-    # A function expression can also match the elementary equation heuristic.
-    if any(t == "Fonksiyonlar" for _, t in hits):
+            if (not selected or selected == key(s) or
+                (selected == "geometri" and t.startswith("Geometri ·"))) and pattern.search(question)]
+    # Avoid tagging incidental f(x), powers or linear terms ahead of an explicit calculus topic.
+    topics = {t for _, t in hits}
+    if topics & {"Türev", "İntegral", "Limit", "Polinomlar", "İkinci dereceden denklemler"}:
+        hits = [(s, t) for s, t in hits if t not in {
+            "Fonksiyonlar", "Birinci dereceden denklemler", "Üslü ifadeler"}]
+    elif "Fonksiyonlar" in topics:
         hits = [(s, t) for s, t in hits if t != "Birinci dereceden denklemler"]
     if len(hits) != 1:
         return {}
@@ -417,20 +445,53 @@ QUESTION_HEADER = re.compile(
 )
 
 
+# Restrict extra title recognition to the preamble of a marked question.
+# The same words can be real content in a question, quote or solution.
+TEST_TITLE = re.compile(
+    r"(?i)(?:[\w /–—·#-]*\b(?:testi|test|deneme(?:si)?|sınavı|quiz|sorular[ıi]?|soru bankası|başlık)\b"
+    r"(?:[ \t]*[-–—:·|#(]?[ \t]*\d{1,4}(?:[ \t]+soru)?\)?)?"
+    r"|(?:\d{4}[ \t]+)?(?:TYT|AYT|YKS|LGS|DGS|KPSS|YDT)(?:[ \t]+(?:temel[ \t]+)?"
+    r"(?:matematik|geometri|türkçe|fizik|kimya|biyoloji|fen bilimleri|sosyal bilimler))?"
+    r"|(?:test|deneme|başlık)(?:[ \t]+\d+)?[ \t]*[:–—-][ \t]*[\w /–—·-]+)"
+)
+
+
+def question_preamble(text):
+    first = re.search(LABELED_QUESTION, text) or re.search(QUESTION, text)
+    if not first or not 0 < first.start() <= 1500:
+        return "", {}, text
+    prefix = text[:first.start()]
+    labels = {}
+    for line in prefix.splitlines():
+        line = line.strip()
+        if not line or QUESTION_HEADER.fullmatch(line):
+            continue
+        label = re.fullmatch(r"(?i)(ders|konu|sınıf)[ \t]*[:：][ \t]*(.+)", line)
+        if label:
+            labels[key(label[1])] = label[2]
+        elif len(line) > 160 or not TEST_TITLE.fullmatch(line):
+            return "", {}, text
+    return prefix, labels, text[first.start():]
+
+
 def blocks(text, kind):
+    prefix, labels = "", {}
+    if kind == "question":
+        prefix, labels, text = question_preamble(text)
     for part in sections(text, kind):
         if not part.strip():
             continue
         if len(part) > 48000:
             raise ValueError("Kayıt çok uzun. İçeriği daha küçük parçalara bölün.")
-        original = part
+        original = prefix + part
         if kind == "question":
             cleaned = QUESTION_HEADER.sub("", part)
             if cleaned != part:
                 part = cleaned.strip("\r\n")
             if not part.strip():
                 continue
-        fields = {}
+        fields = labels
+        prefix, labels = "", {}
         if kind == "text":
             fields["text"] = part
         else:
@@ -507,6 +568,9 @@ def parse(name, blob, kind, defaults):
             f"Hiçbir kayıtta {label} bulunamadı. İçerik türünü ve CSV şablonunu kontrol edin."
         )
     if not results:
+        if ext in ("csv", "tsv", "xlsx"):
+            raise ValueError("Tabloda veri satırı yok. Boş şablon yalnızca sütun adlarını içerir. "
+                             "Başlıkların altına kayıt ekleyin veya dolu CSV örneğini inceleyin.")
         raise ValueError("Okunabilir kayıt bulunamadı.")
     return results
 

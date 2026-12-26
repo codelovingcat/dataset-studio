@@ -7,7 +7,7 @@ import json
 from .ingest import COMMON, KINDS, SPEC
 from .quality import REQUIRED
 
-VERSION = "dataset-studio.prepare.tr.v1"
+VERSION = "dataset-studio.prepare.tr.v2"
 
 EXAMPLES = {
     "question": {
@@ -37,7 +37,9 @@ EXAMPLES = {
 
 RULES = {
     "question": (
-        "Her bağımsız soruyu ayrı kayda yaz. question_text özgün soru, options varsa "
+        "Test başlığı, sayfa numarası ve altbilgiyi soru sayma. Her bağımsız soruyu ayrı kayda yaz. "
+        "Karma testlerde ders ve konuyu her soru için ayrı değerlendir. Emin değilsen boş bırak. "
+        "question_text özgün soru, options varsa "
         "A) ...\\nB) ... biçiminde, correct_answer doğrulanmış kaynak cevabı, solution "
         "kaynak çözümü, hint varsa kaynak ipucu olsun. Ayrı cevap anahtarı varsa güvenilir "
         "soru kimliğiyle eşleştir; sıralamaya göre tahmin etme. Kaynakta olmayan cevap veya "
@@ -113,5 +115,5 @@ TÜR KURALI
 {RULES[kind]}
 
 TESLİM
-Sadece gerçek kaynaklardan dönüştürülen kayıtları veri dosyasına yaz. Eksik/okunamayan alanları ve doğrulanması gereken noktaları ayrı bir kısa inceleme notunda bildir; notu veri dosyasına katma. Asıl kaynak dosyalarını inceleyen kişinin erişebileceği şekilde sakla. Sonuç taslaktır; Dataset Studio doğrulaması ve bağımsız insan onayı olmadan eğitime girmez.
+Sadece gerçek kaynaklardan dönüştürülen kayıtları veri dosyasına yaz. Eksik/okunamayan alanları ve doğrulanması gereken noktaları ayrı bir kısa inceleme notunda bildir; notu veri dosyasına katma. Asıl kaynak dosyalarını inceleyen kişinin erişebileceği şekilde sakla. Sonuç taslaktır; Dataset Studio doğrulaması ve akademik insan onayı olmadan eğitime girmez.
 """

@@ -241,6 +241,9 @@ class Cloud:
             assets=[],
         )
 
+        if op == "upload" and not before:
+            args["prevent_duplicate"] = True
+
         def stage(bucket, aid, name, raw, mime):
             path = f"{user['id']}/{aid}"
             if len(raw) > 50_000_000:

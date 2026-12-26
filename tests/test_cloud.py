@@ -69,6 +69,30 @@ class CloudTests(unittest.TestCase):
             self.assertIsNone(c.get("/api/session").json()["user"])
             self.assertIn("/auth/v1/logout", paths)
 
+    def test_upload_lookup_never_stages_duplicate_or_overwrites_edits(self):
+        app = create_app()
+        cloud = app.state.cloud
+        user = Member({"id": "test", "role": "owner"}, "fixture")
+        with (
+            TestClient(app, headers={"X-Studio": "1"}) as client,
+            patch.object(cloud, "actor", return_value=user),
+            patch.object(cloud, "rpc") as rpc,
+            patch.object(cloud, "request") as storage,
+        ):
+            rpc.side_effect = [None, {"ok": True}]
+            created = client.post("/api/datasets", data={"demo": True})
+            self.assertEqual(created.status_code, 200, created.text)
+            lookup, upload = rpc.call_args_list
+            self.assertEqual(lookup.args[1], "lookup_upload")
+            self.assertEqual(lookup.kwargs["digest"], upload.kwargs["assets"][0]["digest"])
+            self.assertEqual(lookup.kwargs["answer_digest"], "")
+            self.assertTrue(upload.kwargs["prevent_duplicate"])
+            storage.reset_mock()
+            rpc.side_effect = [created.json()]
+            repeated = client.post("/api/datasets", data={"demo": True})
+            self.assertEqual(repeated.json(), {**created.json(), "reused": True})
+            storage.assert_not_called()
+
     def test_corrupted_storage_content_fails(self):
         c = Cloud()
         self.addCleanup(c.http.close)

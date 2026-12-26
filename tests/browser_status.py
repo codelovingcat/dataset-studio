@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import socket
 import tempfile
 import threading
@@ -132,6 +133,57 @@ def exercise(page):
     assert_live("status", "")
 
 
+def exercise_review(page):
+    page.unroute("**/api/datasets")
+    # The preceding fixture has one row missing permission and subject.
+    page.locator('a.nav[href="#sets"]').click()
+    expect(page.locator("#collection tbody tr")).to_have_count(1)
+    page.locator('#collection a.dataset').click()
+    expect(page.locator('[data-key="rights"]')).to_have_text("İzin eksik 1")
+    page.get_by_role("link", name="Hazır prompt").click()
+    expect(page.locator("#main .preparedPrompt")).to_be_visible()
+    assert "question_text" in page.locator("#main .preparedPrompt textarea").input_value()
+    page.locator('#main a[href="#prompts/curriculum"]').click()
+    expect(page.locator("#main .preparedPrompt")).to_be_visible()
+    expect(page.locator("#main .preparedPrompt textarea")).to_have_value(re.compile("learning_outcome"))
+    page.locator('a.nav[href="#sets"]').click()
+    page.locator("[data-act=demo]").click()
+    expect(page.locator("#records tbody tr")).to_have_count(6)
+    demo_url = page.url
+    page.locator('a.nav[href="#sets"]').click()
+    page.locator("[data-act=demo]").click()
+    expect(page.locator("#notice")).to_contain_text("Mevcut set açıldı")
+    expect(page).to_have_url(demo_url)
+    page.locator('a.nav[href="#sets"]').click()
+    expect(page.locator("#collection tbody tr")).to_have_count(2)
+    page.locator('.stats a[href="#review"]').click()
+    expect(page.locator("#collection tbody tr")).to_have_count(1)
+    page.locator("#collection a.dataset").click()
+    expect(page.locator("#records tbody tr")).to_have_count(4)
+    expect(page.locator(".tab.on")).to_have_text("Onay bekleyen 4")
+    page.locator("#records .textbtn").first.click()
+    page.locator('#decision input[name="checked"]').check()
+    page.get_by_role("button", name="Yönetici olarak onayla").click()
+    expect(page.locator("#records tbody tr")).to_have_count(3)
+    expect(page.locator(".tab.on")).to_have_text("Onay bekleyen 3")
+    page.locator('[data-act=filter][data-key=issues]').click()
+    expect(page.locator("#records tbody tr")).to_have_count(2)
+    page.locator("#records .textbtn").last.click()
+    page.locator('#edit textarea[name="solution"]').fill("21 / 3 = 7")
+    page.locator('#edit [type=submit]').click()
+    expect(page.locator("#decision [data-act=approved]")).to_be_visible()
+    page.get_by_role("button", name="Kapat", exact=True).click()
+    page.locator('a.nav[href="#sets"]').click()
+    expect(page.locator("#collection tbody tr")).to_have_count(2)
+    page.once("dialog", lambda dialog: dialog.accept())
+    page.locator('#collection [data-act=archiveDraft]').click()
+    expect(page.locator("#collection tbody tr")).to_have_count(1)
+    page.locator("[data-act=archivedDrafts]").click()
+    page.once("dialog", lambda dialog: dialog.accept())
+    page.locator("[data-act=restoreDraft]").click()
+    expect(page.locator("#collection tbody tr")).to_have_count(2)
+
+
 def main():
     with (
         tempfile.TemporaryDirectory() as root,
@@ -163,8 +215,9 @@ def main():
                 expect(page.locator("#auth")).to_have_count(0)
                 page.get_by_role("button", name="Yeniden dene").click()
                 exercise(page)
+                exercise_review(page)
                 browser.close()
-                print("PASS: live status, modal progress, errors, upload and editor round trip")
+                print("PASS: status, prompts, upload, editing, repeat demo, filters, owner approval, archive and restore")
         finally:
             server.should_exit = True
             thread.join(timeout=5)
