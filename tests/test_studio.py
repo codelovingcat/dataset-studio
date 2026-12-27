@@ -53,7 +53,7 @@ class WorkspaceTests(unittest.TestCase):
             self.assertEqual(prompt.status_code, 200)
             self.assertIn(kind, prompt.json()["prompt"])
             self.assertTrue(prompt.json()["version"])
-            for fmt in ("csv", "csv-example", "jsonl"):
+            for fmt in ("csv", "csv-example", "jsonl", "xlsx", "xlsx-example"):
                 response = self.owner.get(path, params={"format": fmt})
                 self.assertEqual(response.status_code, 200)
                 self.assertIn("attachment;", response.headers["content-disposition"])
@@ -61,6 +61,79 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(self.owner.get("/api/template/invalid/prompt").status_code, 400)
         engineer = self.member("engineer")
         self.assertEqual(engineer.get("/api/template/text/prompt").status_code, 403)
+
+    def test_excel_templates_and_draft_export(self):
+        from openpyxl import load_workbook
+        from studio import templates
+
+        for kind in ingest.KINDS:
+            for fmt in ("xlsx", "xlsx-example"):
+                response = self.owner.get("/api/template/" + kind, params={"format": fmt})
+                book = load_workbook(io.BytesIO(response.content), read_only=True)
+                self.assertEqual(tuple(next(book.active.values)), templates.columns(kind))
+                book.close()
+                if fmt == "xlsx-example":
+                    rows = ingest.parse("example.xlsx", response.content, kind, {})
+                    self.assertEqual(len(rows), 1)
+                    self.assertEqual(rows[0]["data"]["source_id"], "example-" + kind)
+        source = json.dumps({"question_text": "=1+2", "solution": "Türkçe\nçözüm",
+                             "correct_answer": "3", "source_id": "000123"}).encode()
+        created = self.owner.post("/api/datasets", data={"subject": "Matematik", "topic": "Toplama"},
+                                  files={"file": ("q.jsonl", source)})
+        self.assertTrue(created.is_success, created.text)
+        path = "/api/datasets/" + created.json()["id"] + "/sheet?format=xlsx"
+        response = self.owner.get(path)
+        self.assertTrue(response.is_success, response.text)
+        self.assertIn("DRAFT", response.headers["content-disposition"])
+        book = load_workbook(io.BytesIO(response.content), data_only=False)
+        cells = dict(zip([c.value for c in book.active[1]], book.active[2]))
+        self.assertEqual(cells["question_text"].value, "=1+2")
+        self.assertEqual(cells["question_text"].data_type, "s")
+        self.assertEqual(cells["source_id"].value, "000123")
+        self.assertEqual(cells["solution"].value, "Türkçe\nçözüm")
+        self.assertEqual(cells["review_state"].value, "pending")
+        book.close()
+        self.assertEqual(self.member("engineer").get(path).status_code, 403)
+
+        # XML-incompatible source values remain unchanged in the dataset.
+        data = [{"data": {"question_text": "bad\u000btext"}, "state": "pending"}]
+        result = package.review_xlsx(data, "question")
+        book = load_workbook(io.BytesIO(result), read_only=True)
+        headers, values = list(book.active.values)
+        self.assertEqual(values[headers.index("question_text")], r"bad\u000Btext")
+        self.assertIn("question_text", values[headers.index("xlsx_export_note")])
+        self.assertEqual(data[0]["data"]["question_text"], "bad\u000btext")
+        book.close()
+
+    def test_approved_excel_preserves_canonical_control_characters(self):
+        from openpyxl import load_workbook
+        from studio import templates
+        from studio.db import sha
+
+        original = "Türkçe\u000bçözüm"
+        data = templates.example("question")
+        data.update(question_text="=1+2", solution=original, source_id="000123")
+        data.pop("split", None)
+        row = dict(data=data, id="row-1", state="approved", split="train",
+                   errors=[], warnings=[], rights=True, reviewer="reviewer",
+                   editors=["author"], method="text", source_sha="source", location="Test")
+        blob, manifest = package.build({"id": "set-1", "kind": "question", "revision": 1}, [row], 1)
+        excel = package.release_xlsx(blob, sha(blob))
+        book = load_workbook(io.BytesIO(excel), data_only=False)
+        headers = [c.value for c in book.active[1]]
+        cells = dict(zip(headers, book.active[2]))
+        self.assertEqual(cells["solution"].value, r"Türkçe\u000Bçözüm")
+        self.assertEqual(cells["question_text"].value, "=1+2")
+        self.assertEqual(cells["question_text"].data_type, "s")
+        self.assertEqual(cells["source_id"].value, "000123")
+        self.assertEqual(cells["review_state"].value, "approved")
+        self.assertIn("solution", cells["xlsx_export_note"].value)
+        book.close()
+        with zipfile.ZipFile(io.BytesIO(blob)) as archive:
+            canonical = json.loads(archive.read("canonical/train.jsonl"))
+            self.assertEqual(canonical["solution"], original)
+        self.assertEqual(row["data"]["solution"], original)
+        self.assertEqual(manifest["records"], 1)
 
     def test_raw_workflow_counts_permissions_archive_and_self_check(self):
         reviewer = self.member("reviewer")
@@ -301,6 +374,18 @@ class WorkspaceTests(unittest.TestCase):
         archive = engineer.get(url + "/zip").content
         digest = engineer.get("/api/releases").json()[0]["digest"]
         m = verify(archive, digest)
+        excel = engineer.get(url + "/xlsx")
+        self.assertTrue(excel.is_success, excel.text)
+        self.assertEqual(reviewer.get(url + "/xlsx").status_code, 403)
+        from openpyxl import load_workbook
+        book = load_workbook(io.BytesIO(excel.content), read_only=True)
+        data = list(book.active.values)
+        self.assertEqual(len(data), 5)
+        self.assertTrue(all(row[data[0].index("review_state")] == "approved" for row in data[1:]))
+        self.assertEqual(set(row[data[0].index("split")] for row in data[1:]), {
+            split for split, n in m["counts"].items() if n
+        })
+        book.close()
         self.assertEqual(m["records"], 4)
         self.assertEqual(m["formats"], ["sft", "grpo"])
         self.assertEqual(any(p.endswith(".parquet") for p in m["files"]), parquet)

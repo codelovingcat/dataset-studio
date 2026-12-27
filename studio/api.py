@@ -17,6 +17,7 @@ from pydantic import BaseModel, Field
 from . import assistance, ingest, package, templates, topic_batch
 from .cloud import Cloud, identifier
 from .db import Store, check_password, now, password, sha, uid
+from .excel import MEDIA as XLSX_MEDIA
 from .quality import LABELS, bind_split, inspect, lock_keys, overview
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -474,9 +475,9 @@ def create_app(root=None):
     @app.get("/api/template/{kind}")
     def template(kind: str, format: str = "csv", user=allow(READER)):
         require(kind in ingest.KINDS, "Tür geçersiz.")
-        require(format in ("csv", "csv-example", "jsonl"), "Geçersiz şablon biçimi.")
+        require(format in ("csv", "csv-example", "jsonl", "xlsx", "xlsx-example"), "Geçersiz şablon biçimi.")
         content, ext, media = templates.download(kind, format)
-        suffix = "-example" if format != "csv" else ""
+        suffix = "-example" if format in ("csv-example", "xlsx-example", "jsonl") else ""
         return as_file(content, kind + suffix + "." + ext, media)
 
     @app.get("/api/template/{kind}/prompt")
@@ -853,9 +854,12 @@ def create_app(root=None):
         return Response(ingest.preview(s["name"], s["content"], page), media_type="image/png")
 
     @app.get("/api/datasets/{did}/sheet")
-    def review_sheet(did: str, user=allow(READER)):
+    def review_sheet(did: str, format: str = "csv", user=allow(READER)):
+        require(format in ("csv", "xlsx"), "Geçersiz çıktı biçimi.")
         with unit() as db:
             d = read_set(db, user, did)
+            if format == "xlsx":
+                return as_file(package.review_xlsx(d["rows"], d["kind"]), "review-DRAFT-" + did[:8] + ".xlsx", XLSX_MEDIA)
             return as_file(package.sheet(d["rows"], d["kind"]), "review-" + did[:8] + ".csv", "text/csv")
 
     @app.post("/api/datasets/{did}/edit/{rid}")
@@ -1070,6 +1074,26 @@ def create_app(root=None):
         return as_file(
             item["content"], f"dataset-{release[:8]}-v{item['version']}.zip", "application/zip"
         )
+
+    @app.get("/api/releases/{release}/xlsx")
+    def download_excel(release: str, user=allow(ENGINEER)):
+        if cloud:
+            item = cloud.rpc(user, "download", target=release)
+            require(item, "Sürüm bulunamadı.", 404)
+            blob = cloud.read(user, item)
+            digest = item["digest"]
+        else:
+            with store.open(True) as db:
+                item = db.one("SELECT * FROM releases WHERE id=?", release)
+                require(item, "Sürüm bulunamadı.", 404)
+                blob, digest = item["content"], item["digest"]
+                require(sha(blob) == digest, "Dosya özeti uyuşmadı.", 409)
+                excel = package.release_xlsx(blob, digest)
+                db.audit(user, "Onaylı Excel indirildi", release, item["dataset_id"])
+                return as_file(excel, f"dataset-{release[:8]}-v{item['version']}-approved.xlsx", XLSX_MEDIA)
+        require(sha(blob) == digest, "Dosya özeti uyuşmadı.", 409)
+        return as_file(package.release_xlsx(blob, digest),
+                       f"dataset-{release[:8]}-v{item['version']}-approved.xlsx", XLSX_MEDIA)
 
     @app.get("/api/experiments")
     def experiments(user=allow(ENGINEER)):

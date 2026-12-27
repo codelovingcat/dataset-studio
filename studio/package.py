@@ -9,6 +9,7 @@ from validator import SPLITS
 
 from .db import now, sha
 from .curriculum_alignment import alignment
+from .excel import workbook
 from .quality import bind_split, lock_keys
 
 FORMATS = {
@@ -71,6 +72,65 @@ def sheet(rows, kind):
             ]
         )
     return buf.getvalue().encode("utf-8-sig")
+
+
+def _xlsx_view(columns, records, title, original_label):
+    """Create a safe Excel view without modifying canonical or draft records."""
+    import re
+
+    control = re.compile(r"[\x00-\x08\x0b-\x0c\x0e-\x1f\ufffe\uffff]")
+    output = []
+    for values in records:
+        safe, changed = [], []
+        for name, value in zip(columns, values):
+            s = "" if value is None else str(value)
+            if control.search(s):
+                s = control.sub(lambda match: "\\u%04X" % ord(match[0]), s)
+                changed.append(name)
+            if len(s) > 32767:
+                marker = " [Excel sınırı; asıl kaynakta]"
+                s = s[:32767 - len(marker)] + marker
+                if name not in changed:
+                    changed.append(name)
+            safe.append(s)
+        note = ("Excel görünümü dönüştürüldü: " + ", ".join(changed) +
+                ". Asıl değer için " + original_label + " kontrol edin.") if changed else ""
+        output.append((*safe, note))
+    return workbook((*columns, "xlsx_export_note"), output, title=title)
+
+
+def review_xlsx(rows, kind):
+    from .ingest import COMMON, SPEC
+
+    fields = COMMON + SPEC[kind]
+    columns = (*fields, "split", "review_state", "issues", "warnings")
+    records = (
+        (*[r["data"].get(k, "") for k in fields], r.get("split", ""),
+         r.get("state", ""), " | ".join(r.get("errors", [])),
+         " | ".join(r.get("warnings", [])))
+        for r in rows
+    )
+    return _xlsx_view(columns, records, "Inceleme - TASLAK", "kaydı veya CSV/JSONL çıktısını")
+
+
+def release_xlsx(blob, expected_digest):
+    """Derive Excel only from checksum-verified immutable canonical records."""
+    from training_input import verify
+    from .ingest import COMMON, SPEC
+
+    manifest = verify(blob, expected_digest)
+    fields = COMMON + SPEC[manifest["kind"]]
+    extras = ("id", "source_sha256", "answer_sha256", "location", "method",
+              "approval", "original_checked", "ai_model", "prompt_version")
+    columns = (*fields, "split", "review_state", *extras)
+    records = []
+    with zipfile.ZipFile(io.BytesIO(blob)) as archive:
+        for split in SPLITS:
+            for line in archive.read(f"canonical/{split}.jsonl").splitlines():
+                row = json.loads(line)
+                records.append((*[row.get(k, "") for k in fields], split, "approved",
+                                *[row.get(k, "") for k in extras]))
+    return _xlsx_view(columns, records, "Onayli surum", "onaylı ZIP içindeki kanonik JSONL dosyasını")
 
 
 LOADER = '''"""Run from the extracted package, a mounted Kaggle input or an Azure ML uri_folder."""
