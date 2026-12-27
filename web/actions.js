@@ -30,7 +30,7 @@ function preparationTools(kind) {
 }
 async function promptLibrary(kind) {
   if (!Object.hasOwn(cfg.kinds, kind)) kind = 'question';
-  $('#main').innerHTML = heading('Promptlar ve şablonlar', 'Veri türünü seç, promptu kopyala ve kendi kaynağınla kullan.') +
+  $('#main').innerHTML = heading('Promptlar ve şablonlar', 'Veri türünü seç, promptu kopyala ve kendi kaynağınla kullan.', owner ? btn('customSchema', 'Özel şema (önizleme)', 'book') : '') +
     `<nav class="tabs" aria-label="Veri türü">${Object.entries(cfg.kinds).map(([k, label]) =>
       `<a class="button tab ${k === kind ? 'on' : ''}" href="#prompts/${k}">${esc(label)}</a>`).join('')}</nav>
     <section class="panel">${preparationTools(kind)}
@@ -397,6 +397,12 @@ async function action(el) {
     case 'upload':
     case 'append':
       return uploader(act === 'append');
+    case 'customSchema':
+      return customSchemaDialog();
+    case 'schemaDefinitionDownload':
+      return downloadSchemaPart(true);
+    case 'schemaRowsDownload':
+      return downloadSchemaPart(false);
     case 'topicBatch':
       return topicBatchDialog();
     case 'inferTopics': {
@@ -579,6 +585,8 @@ async function send(form) {
       return previewTopicBatch(form);
     case 'topicApply':
       return applyTopicBatch(form);
+    case 'schemaCompile':
+      return compileCustomSchema(form);
     case 'requestBatch':
       return requestBatch(form);
     case 'acceptBatch':
